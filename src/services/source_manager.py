@@ -15,6 +15,8 @@ from typing import Callable, Optional
 from pydantic import BaseModel, field_validator
 import yaml
 
+from src.utils import cloud_layout
+
 logger = logging.getLogger(__name__)
 
 # Default sources config location
@@ -43,30 +45,15 @@ class PhotoSource(BaseModel):
         return str(Path(v).expanduser()) if v.startswith("~") else v
 
 
-def free_cloud_folder(base: str, taken: set[str]) -> str:
-    """
-    KFR_<base>, or KFR_<base>_2, _3… so a new album never shares a cloud folder (PL-165).
-
-    The Koofr account can be shared by several frames, and rclone mkdir succeeds
-    on a folder that exists, so a plain KFR_<id> could be another frame's album.
-    `taken` holds the folder names already in the cloud (compared case-insensitively);
-    the chosen name is added to it.
-    """
-    base = re.sub(r"[^A-Za-z0-9_]", "_", base)[:60] or "album"
-    lowered = {t.lower() for t in taken}
-    folder, n = f"KFR_{base}", 1
-    while folder.lower() in lowered:
-        n += 1
-        folder = f"KFR_{base}_{n}"
-    taken.add(folder)
-    return folder
+# A new album's cloud folder: KFR_<base>, or _2, _3… if taken (PL-165); built in cloud_layout (PL-214)
+free_cloud_folder = cloud_layout.new_album_folder
 
 
 def list_cloud_folders(remote_name: str) -> Optional[set[str]]:
     """Folder names at the top of a remote (e.g. "koofr"), or None if the cloud couldn't be listed."""
     try:
         result = subprocess.run(
-            ["rclone", "lsjson", f"{remote_name}:", "--dirs-only"],
+            ["rclone", "lsjson", cloud_layout.account_root(remote_name), "--dirs-only"],
             capture_output=True, text=True, timeout=30,
         )
         if result.returncode != 0:
@@ -289,7 +276,7 @@ class SourceManager:
                 logger.error(f"No cloud folder set up for '{source_id}': couldn't list the cloud")
                 return None
             cloud_folder = free_cloud_folder(source_id, existing)
-            rclone_remote = f"{remote_name}:{cloud_folder}"
+            rclone_remote = cloud_layout.album_remote(remote_name, cloud_folder)
 
             mkdir_result = subprocess.run(
                 ["rclone", "mkdir", rclone_remote],

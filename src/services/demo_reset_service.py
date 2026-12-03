@@ -38,6 +38,7 @@ from src.services.sync_service import sync_service
 from src.services.systemd_service import VALID_SYNC_INTERVALS, systemd_service, update_sync_timer
 from src.storage.devices import device_storage
 from src.storage.invites import invite_storage
+from src.utils import cloud_layout
 from src.utils.logging import log_auth_event
 from src.utils.rclone import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, rclone_purge, rclone_sync_up
 
@@ -341,7 +342,7 @@ async def reset_to_baseline() -> dict[str, Any]:
         links = await _remove_upload_links()
 
         # Baseline albums: back on the frame (same cloud folder), same name, cloud = saved photos
-        wanted = [a for a in base["albums"] if frame_registry.FOLDER_RE.match(str(a.get("folder", "")))]
+        wanted = [a for a in base["albums"] if cloud_layout.FOLDER_RE.match(str(a.get("folder", "")))]
         if not wanted:
             raise DemoResetError(409, "The baseline has no albums. Save a new baseline.")
         restored: dict[str, PhotoSource] = {}
@@ -351,11 +352,11 @@ async def reset_to_baseline() -> dict[str, Any]:
                            if frame_registry._folder_of(s.rclone_remote) == folder), None)
             if source is None:
                 source = await asyncio.to_thread(
-                    sources.source_manager.create_source, album["name"], f"{remote}:{folder}")
+                    sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, folder))
             elif source.name != album["name"]:
                 source.name = album["name"]
                 sources.source_manager.update_source(source)
-            result = await rclone_sync_up(BASELINE_DIR / "photos" / folder, f"{remote}:{folder}")
+            result = await rclone_sync_up(BASELINE_DIR / "photos" / folder, cloud_layout.album_remote(remote, folder))
             if not result.success:
                 raise DemoResetError(502, f"Couldn't restore the cloud folder of '{album['name']}': {result.error}")
             restored[folder] = source
@@ -374,12 +375,12 @@ async def reset_to_baseline() -> dict[str, Any]:
                 except album_service.AlbumDeleteError as e:
                     raise DemoResetError(e.status_code, f"Couldn't delete album '{source.name}': {e.message}")
                 deleted += 1
-        dirs = await frame_registry.rclone_list_dirs(f"{remote}:")
+        dirs = await frame_registry.rclone_list_dirs(cloud_layout.account_root(remote))
         if dirs is None:
             raise DemoResetError(502, "Couldn't list the cloud folders.")
         purged = 0
-        for folder in sorted(d for d in dirs if frame_registry.FOLDER_RE.match(d) and d not in restored):
-            result = await rclone_purge(f"{remote}:{folder}")
+        for folder in sorted(d for d in dirs if cloud_layout.FOLDER_RE.match(d) and d not in restored):
+            result = await rclone_purge(cloud_layout.album_remote(remote, folder))
             if not result.success:
                 raise DemoResetError(502, f"Couldn't delete cloud folder {folder}: {result.error}")
             purged += 1

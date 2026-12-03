@@ -31,6 +31,8 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from src.utils import cloud_layout
+
 logger = logging.getLogger(__name__)
 
 # Called with the remote path after every command that may have changed the cloud (upload, delete,
@@ -340,7 +342,7 @@ async def rclone_copy_dir(local_dir: Path, remote_dest: str) -> RcloneResult:
 
 def _is_remote_subfolder(remote: str) -> bool:
     """True for "name:folder…": a valid remote with a folder, never the whole account."""
-    return _validate_remote(remote) and not remote.startswith("/") and bool(remote.split(":", 1)[1].strip("/"))
+    return _validate_remote(remote) and not remote.startswith("/") and bool(cloud_layout.raw_path(remote).strip("/"))
 
 
 async def _run_rclone(cmd: list[str], what: str) -> RcloneResult:
@@ -754,7 +756,7 @@ async def get_sync_status(
         )
 
     # Check if remote is accessible
-    if not await rclone_check(remote.split(":")[0] + ":"):
+    if not await rclone_check(cloud_layout.account_root(cloud_layout.remote_name(remote))):
         return SyncStatusResult(
             status=SyncStatus.ERROR,
             message=f"Remote not accessible: {remote}",

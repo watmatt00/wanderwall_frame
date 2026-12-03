@@ -26,6 +26,7 @@ from src.services import album_service
 from src.services.source_manager import source_manager
 from src.services.sync_service import sync_service
 from src.services.cloud_count_cache import cloud_count_cache
+from src.utils import cloud_layout
 from src.utils.rclone import SyncStatus, count_local_files, get_sync_status, rclone_list_remotes
 
 
@@ -107,11 +108,8 @@ async def list_folders(admin=Depends(require_admin)):
     folders = []
     for source in sources:
         photo_count = count_local_files(source.local_path)
-        # Extract cloud path from rclone remote (e.g. "kfr_tkframe:KFR_tkframe" → "/KFR_tkframe")
-        remote_path = None
-        if source.rclone_remote and ":" in source.rclone_remote:
-            cloud_path = source.rclone_remote.split(":", 1)[1]
-            remote_path = f"/{cloud_path}" if not cloud_path.startswith("/") else cloud_path
+        # Cloud path from the rclone remote ("kfr_tkframe:KFR_tkframe" → "/KFR_tkframe"); the app uploads there
+        remote_path = cloud_layout.app_remote_path(source.rclone_remote)
         folders.append(FolderItem(
             id=source.id,
             name=source.name,

@@ -41,6 +41,7 @@ from filelock import FileLock
 from src.config.settings import get_settings
 from src.services import source_manager as sources
 from src.services.source_manager import PhotoSource, find_koofr_remote
+from src.utils import cloud_layout
 from src.utils.rclone import rclone_cat, rclone_copyto, rclone_list_dirs, rclone_list_files
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,9 @@ logger = logging.getLogger(__name__)
 LOCAL_PATH = Path.home() / ".wanderwall" / "frame_albums.yaml"
 # Written by Delete Album before the registry existed; folded in once (fb27b58)
 LEGACY_DELETED_PATH = Path.home() / ".wanderwall" / "deleted_albums.yaml"
-# Kept from v4: the Koofr account is shared by all frames, so this cloud path can't follow the rename
-CLOUD_DIR = ".picframe/frames"
-FOLDER_RE = re.compile(r"^KFR_[A-Za-z0-9_]+$")
+# Cloud paths and the album folder rule live in cloud_layout (PL-214); names kept for importers
+CLOUD_DIR = cloud_layout.REGISTRY_DIR
+FOLDER_RE = cloud_layout.FOLDER_RE
 SERIAL_RE = re.compile(r"^[0-9a-f]{8,32}$")
 SERIAL_SOURCES = (
     Path("/sys/firmware/devicetree/base/serial-number"),
@@ -124,10 +125,7 @@ def _seen_recently(last_seen: Any) -> bool:
 
 def _folder_of(rclone_remote: Optional[str]) -> Optional[str]:
     """The KFR_* folder of an album's rclone remote ("koofr:KFR_trip" → "KFR_trip"), or None."""
-    if not rclone_remote or ":" not in rclone_remote:
-        return None
-    folder = rclone_remote.split(":", 1)[1].strip("/")
-    return folder if FOLDER_RE.match(folder) else None
+    return cloud_layout.album_folder(rclone_remote)
 
 
 def _clean_albums(raw: Any) -> list[dict[str, Any]]:
@@ -408,7 +406,7 @@ async def _from_other_account(remote: str, doc: dict[str, Any]) -> Optional[bool
     deleted = {a["folder"] for a in doc["albums"] if a["status"] == "deleted"}
     if not deleted:
         return False
-    dirs = await rclone_list_dirs(f"{remote}:")
+    dirs = await rclone_list_dirs(cloud_layout.account_root(remote))
     if dirs is None:
         return None
     return not deleted & set(dirs)
@@ -416,12 +414,12 @@ async def _from_other_account(remote: str, doc: dict[str, Any]) -> Optional[bool
 
 def _cloud_path(remote: str, serial: str) -> str:
     """A frame's registry file in the cloud."""
-    return f"{remote}:{CLOUD_DIR}/{serial}.yaml"
+    return cloud_layout.registry_file(remote, serial)
 
 
 async def cloud_frames(remote: str) -> Optional[dict[str, dict[str, Any]]]:
     """Every frame's registry file on the account, by serial; None if they couldn't be read."""
-    names = await rclone_list_files(f"{remote}:{CLOUD_DIR}")
+    names = await rclone_list_files(cloud_layout.registry_dir(remote))
     if names is None:
         return None
     frames = {}
@@ -459,7 +457,7 @@ async def _decide_account(remote: str, doc: dict[str, Any], others: dict[str, An
     """Dedicated if no other frame is on the account and every KFR_* folder is this frame's."""
     if others:
         return "shared"
-    dirs = await rclone_list_dirs(f"{remote}:")
+    dirs = await rclone_list_dirs(cloud_layout.account_root(remote))
     if dirs is None:
         return None
     mine = {a["folder"] for a in doc["albums"]}
@@ -565,7 +563,7 @@ async def cloud_view() -> dict[str, Any]:
     remote = await _koofr_remote()
     if not remote:
         raise RegistryError(502, "No Koofr cloud storage is set up on this frame.")
-    dirs, frames = await asyncio.gather(rclone_list_dirs(f"{remote}:"), cloud_frames(remote))
+    dirs, frames = await asyncio.gather(rclone_list_dirs(cloud_layout.account_root(remote)), cloud_frames(remote))
     if dirs is None or frames is None:
         raise RegistryError(502, "Couldn't list the cloud storage folders.")
     doc = local_doc()

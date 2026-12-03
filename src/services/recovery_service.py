@@ -31,6 +31,7 @@ from src.services import backup_service, frame_registry
 from src.services import source_manager as sources
 from src.services.source_manager import PhotoSource
 from src.services.sync_service import sync_service
+from src.utils import cloud_layout
 from src.utils.rclone import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
@@ -47,7 +48,7 @@ FREE_SPACE_MARGIN = backup_service.FREE_SPACE_MARGIN
 # An upload can be a whole-frame backup (PL-164), so the limit is high; free space caps it too
 MAX_UPLOAD_BYTES = 16 * 1024 ** 3
 FRAME_MAX_FILES = 200_000
-CLOUD_FOLDER_RE = frame_registry.FOLDER_RE
+CLOUD_FOLDER_RE = cloud_layout.FOLDER_RE
 BACKUP_NAME_RE = re.compile(r"^(?P<id>[a-z0-9_-]+)_(?P<ts>\d{4}-\d{2}-\d{2}_\d{6})\.tar\.gz$")
 COUNT_TIMEOUT_SECONDS = 15
 
@@ -388,7 +389,7 @@ async def _frame_targets(albums: list[dict[str, Any]]) -> list[tuple[dict[str, A
         remote = await frame_registry._koofr_remote()
         if remote:
             view = await _cloud_view()
-            dirs = await frame_registry.rclone_list_dirs(f"{remote}:")
+            dirs = await frame_registry.rclone_list_dirs(cloud_layout.account_root(remote))
             if dirs is None:
                 raise RecoveryError(502, "Couldn't list the cloud storage folders.")
             mine = {e["folder"] for e in view["mine"]}
@@ -403,12 +404,12 @@ async def _frame_targets(albums: list[dict[str, Any]]) -> list[tuple[dict[str, A
         if remote and album["cloud_folder"] in mine:
             mine.discard(album["cloud_folder"])
             source = await asyncio.to_thread(
-                sources.source_manager.create_source, album["name"], f"{remote}:{album['cloud_folder']}")
+                sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, album['cloud_folder']))
             targets.append((album, source, "recovered"))
             continue
         if remote:
             folder = sources.free_cloud_folder(album["id"], taken)
-            source = await asyncio.to_thread(sources.source_manager.create_source, album["name"], f"{remote}:{folder}")
+            source = await asyncio.to_thread(sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, folder))
         else:
             source = await asyncio.to_thread(sources.source_manager.create_source, album["name"])
         targets.append((album, source, "created"))
@@ -491,7 +492,7 @@ async def list_recoverable_cloud_folders() -> dict[str, Any]:
 
     async def count(folder: str) -> int:
         try:
-            return await asyncio.wait_for(rclone_count(f"{view['remote']}:{folder}"), timeout=COUNT_TIMEOUT_SECONDS)
+            return await asyncio.wait_for(rclone_count(cloud_layout.album_remote(view['remote'], folder)), timeout=COUNT_TIMEOUT_SECONDS)
         except Exception:
             return -1
 
@@ -542,7 +543,7 @@ async def recover_from_cloud(folder: str, name: str, allow_unclaimed: bool = Fal
                  "or it's in use or no longer in the cloud."
         )
 
-    rclone_remote = f"{view['remote']}:{folder}"
+    rclone_remote = cloud_layout.album_remote(view['remote'], folder)
     source = await asyncio.to_thread(sources.source_manager.create_source, name, rclone_remote)
     logger.info(f"Recovered album '{source.id}' from cloud folder {rclone_remote}")
     if sync_service._is_syncing:

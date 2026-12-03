@@ -20,6 +20,8 @@ from typing import Any, Iterable, Optional
 
 import yaml
 
+from src.utils import cloud_layout
+
 logger = logging.getLogger(__name__)
 
 BACKUPS_DIR = Path.home() / "Pictures" / "backups"
@@ -167,7 +169,7 @@ async def create_frame_backup(sources: Iterable[Any], frame_name: str, serial: O
                 "id": source.id,
                 "name": source.name,
                 "folder": path.name,
-                "cloud_folder": source.rclone_remote.split(":", 1)[1] if source.rclone_remote and ":" in source.rclone_remote else None,
+                "cloud_folder": cloud_layout.raw_path(source.rclone_remote),
                 "photo_count": count,
             }
             for (source, path), count in zip(todo, counts)
