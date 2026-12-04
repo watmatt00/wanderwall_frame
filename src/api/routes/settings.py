@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from src.api.dependencies import require_admin
 from src.config.settings import get_settings, reload_settings
 from src.config.manager import config_manager
+from src.services import frame_folder_service
 from src.services.systemd_service import systemd_service, update_sync_timer, update_sleep_timers, VALID_SYNC_INTERVALS
 from src.utils.logging import log_auth_event
 
@@ -110,8 +111,11 @@ async def update_frame_name(
     The name appears in the mobile app and pairing QR codes.
     """
     name = request.name.strip()
+    renamed = name != get_settings().frame.name
     config_manager.set("frame.name", name)
     reload_settings()
+    if renamed:
+        frame_folder_service.schedule_rename()  # the Koofr folder follows, in the background (PL-217)
 
     log_auth_event(
         "SETTINGS_UPDATE",

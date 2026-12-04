@@ -157,7 +157,7 @@ Admin = `require_admin`, Any = `get_current_device`, Contributor = `require_cont
 | **Settings** | | | |
 | `/api/v1/settings` | GET | Admin | `{sync_interval, rotation_interval, frame_name}` |
 | `/api/v1/settings/sync-interval` | PUT | Admin | `{"interval": 900}`: 0 (off), 300, 600, 900, 1800, 2700, 3600, 7200, 21600, 43200 or 86400 seconds → `{success, message}` |
-| `/api/v1/settings/frame-name` | PUT | Admin | `{"name": "..."}`: 1-50 letters, digits, spaces, `-`, `_` |
+| `/api/v1/settings/frame-name` | PUT | Admin | `{"name": "..."}`: 1-50 letters, digits, spaces, `-`, `_`. Response unchanged. Since 5.1 the frame's Koofr folder `WanderWall/<frame>/` is renamed to match in the background (PL-217), so albums inside it get a new `remote_path` in `/api/v1/folders` a few seconds later; upload links follow on Koofr's side |
 | `/api/v1/settings/rotation-interval` | PUT | Admin | `{"interval": 30}`: 5-3600 s. Restarts the display |
 | `/api/v1/settings/sleep-schedule` | POST | Admin | `{enabled, sleep_time: "HH:MM", wake_time: "HH:MM"}`: display off and on daily (systemd timers) |
 | **Logs** | | | |

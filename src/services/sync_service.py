@@ -6,6 +6,8 @@ Handles photo synchronization from cloud sources using rclone.
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -50,6 +52,31 @@ class SyncService:
         self._is_syncing = False
         self._current_source: Optional[str] = None
         self._last_sync: Optional[SyncResult] = None
+
+    @asynccontextmanager
+    async def paused(self, wait_seconds: float = 900) -> AsyncIterator[None]:
+        """
+        Hold syncing off while cloud folders move (frame folder rename, PL-217).
+
+        Waits for a running sync to finish, then marks a sync as running so no
+        other starts (they get "Sync already in progress", as for any overlap)
+        until the block ends.
+
+        Raises:
+            TimeoutError: a sync was still running after `wait_seconds`
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_seconds
+        while self._is_syncing:
+            if loop.time() >= deadline:
+                raise TimeoutError("a sync is still running")
+            await asyncio.sleep(1)
+        self._is_syncing = True
+        self._current_source = None
+        try:
+            yield
+        finally:
+            self._is_syncing = False
 
     async def sync_source(
         self,

@@ -246,12 +246,22 @@ def test_card_moved_asks_then_keeps_albums(cloud):
     assert result["cloud_updated"] is True
     assert reg.banner()["pending_swap"] is None
     assert _statuses(_cloud_doc(cloud, NEW)) == {"KFR_tkf1": "active", "KFR_heic": "deleted"}
-    old = _cloud_doc(cloud, TK)
-    assert old["replaced_by"] == NEW and old["replaced_at"]
-    assert reg.local_doc()["pending_replace"] == []
+    # Same frame on a new board: it keeps the folder, and its record replaces the old board's (PL-217)
+    assert _record_key(cloud, NEW) == "kfr:WanderWall/tkframe/.frame.yaml"
+    assert [k for k in cloud.files if k.endswith(".frame.yaml")] == ["kfr:WanderWall/tkframe/.frame.yaml"]
+    assert reg.local_doc()["pending_replace"] == [] and reg.local_doc()["adopt_from"] is None
     # The old board's file no longer counts as another frame
     view = asyncio.run(reg.cloud_view())
     assert view["frames"] == [] and [m["folder"] for m in view["mine"]] == ["KFR_heic"]
+
+
+def test_card_copied_gets_its_own_folder(cloud):
+    """Copied: a second frame; the original keeps WanderWall/tkframe, the copy gets tkframe_2."""
+    _tkframe_with_history(cloud)
+    _start()
+    asyncio.run(reg.resolve_swap(moved=False))
+    assert _record_key(cloud, NEW) == "kfr:WanderWall/tkframe_2/.frame.yaml"
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tkframe/.frame.yaml"
 
 
 def test_card_copied_starts_a_new_frame(cloud):

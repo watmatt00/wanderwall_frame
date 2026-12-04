@@ -364,6 +364,26 @@ class SourceManager:
 
         return False
 
+    def repoint_remotes(self, old_prefix: str, new_prefix: str) -> list[str]:
+        """
+        Rewrite every album remote under `old_prefix` to `new_prefix`, in one save.
+
+        E.g. "koofr:WanderWall/kframe/" → "koofr:WanderWall/kitchen/" after the
+        frame's folder moved (PL-217). Both must end in "/". Returns the album ids changed.
+        """
+        if not (old_prefix.endswith("/") and new_prefix.endswith("/")):
+            raise ValueError("Remote prefixes must end in /")
+        sources = self._load_sources()
+        changed = []
+        for source in sources:
+            if source.rclone_remote and source.rclone_remote.startswith(old_prefix):
+                source.rclone_remote = new_prefix + source.rclone_remote[len(old_prefix):]
+                changed.append(source.id)
+        if changed:
+            self._save_sources(sources)
+            logger.info(f"Albums now under {new_prefix}: {changed}")
+        return changed
+
     def backfill_remotes(self) -> list[str]:
         """Set rclone_remote on sources that were created before Koofr was configured."""
         updated = []

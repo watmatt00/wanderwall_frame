@@ -58,7 +58,7 @@ from src.utils.rclone import count_local_files, rclone_list_remotes, rclone_try_
 from src.services import photo_tools_service as photo_tools
 from src.services import backup_service
 from src.services.party_service import enable_party, disable_party
-from src.services import album_service, demo_reset_service, demo_service, frame_registry, power_service, recovery_service
+from src.services import album_service, demo_reset_service, demo_service, frame_folder_service, frame_registry, power_service, recovery_service
 
 logger = logging.getLogger(__name__)
 
@@ -1283,10 +1283,13 @@ async def save_settings_api(request: SaveSettingsRequest):
         # Also save to v4 dashboard config
         settings = get_settings()
         current_sync_interval = settings.sync.interval
+        renamed = request.frame_name != settings.frame.name
         config_manager.set("frame.name", request.frame_name)
         config_manager.set("display.rotation_interval", request.rotation_interval)
         config_manager.set("sync.interval", request.sync_interval)
         reload_settings()
+        if renamed:
+            frame_folder_service.schedule_rename()  # the Koofr folder follows, in the background (PL-217)
 
         # Restart picframe if rotation interval or fade_time changed
         restarted = False

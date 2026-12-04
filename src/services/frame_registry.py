@@ -188,6 +188,12 @@ def _parse_doc(text: str) -> Optional[dict[str, Any]]:
     # The frame's folder under WanderWall/, as last pushed (PL-216); cloud_frames sets it on cloud copies
     folder = data.get("frame_folder")
     doc["frame_folder"] = folder if cloud_layout.valid_folder_name(folder) else None
+    # SD card moved to this board: take over the old board's frame folder at the next push (PL-217)
+    doc["adopt_from"] = _clean_serial(data.get("adopt_from"))
+    # A frame folder rename in progress {from, to} (frame_folder_service; finished or undone at start)
+    renaming = data.get("renaming")
+    doc["renaming"] = renaming if (isinstance(renaming, dict) and set(renaming) == {"from", "to"} and all(
+        cloud_layout.valid_folder_name(renaming[k]) for k in ("from", "to"))) else None
     return doc
 
 
@@ -333,6 +339,54 @@ def note_moved(old: str, new: str) -> None:
         _write_local(doc)
 
 
+def set_renaming(renaming: Optional[dict[str, str]]) -> None:
+    """Record (or clear) a frame folder rename in progress, so a restart can finish or undo it."""
+    with _lock():
+        doc = _load_or_init()
+        doc["renaming"] = renaming
+        _write_local(doc)
+
+
+async def rewrite_record(remote: str) -> bool:
+    """
+    Upload the local list as this frame's record, without merging the cloud copy first.
+
+    After the frame's folder moved (PL-217) the record moved with it but still names the
+    old paths; push() would merge them back in as stale entries.
+    """
+    async with _push_lock:
+        doc = local_doc()
+        if not doc["frame_folder"] or not doc["serial"] or doc["pending_swap"]:
+            return False
+        return await _upload(remote, doc)
+
+
+def note_frame_folder(old: str, new: str) -> None:
+    """
+    The frame's folder is now WanderWall/<new>: list entries inside WanderWall/<old>/ follow.
+
+    Called before the albums' remotes are rewritten, so _reconcile finds the
+    entries already moved and keeps their history.
+    """
+    if not (cloud_layout.valid_folder_name(old) and cloud_layout.valid_folder_name(new)):
+        return
+    prefix, to = cloud_layout.frame_path(old) + "/", cloud_layout.frame_path(new) + "/"
+    with _lock():
+        doc = _load_or_init()
+        have = {a["folder"] for a in doc["albums"]}
+        kept = []
+        for a in doc["albums"]:
+            if a["folder"].startswith(prefix):
+                moved = to + a["folder"][len(prefix):]
+                if moved in have:
+                    continue
+                a["folder"] = moved
+            kept.append(a)
+        doc["albums"] = kept
+        doc["frame_folder"] = new
+        _write_local(doc)
+
+
 def maybe_heartbeat() -> None:
     """After a sync: refresh last_seen in the cloud if it's been HEARTBEAT since the last push."""
     if _loop is None:
@@ -448,7 +502,8 @@ def frame_folder_for_new_albums(remote: str) -> Optional[str]:
     album never lands in a folder named on the old account.
     """
     doc = local_doc()
-    if not doc["frame_folder"] or doc["pending_swap"] or not doc["koofr_user"]:
+    # During a frame folder rename the old name would recreate the old folder (PL-217)
+    if not doc["frame_folder"] or doc["pending_swap"] or not doc["koofr_user"] or doc["renaming"]:
         return None
     return doc["frame_folder"] if _koofr_user_sync(remote) == doc["koofr_user"] else None
 
@@ -614,6 +669,10 @@ async def push(clear_replaced: bool = False) -> bool:
         own = frames.pop(doc["serial"], None)
         # Kept even when `own` is dropped below (new account): the record's folder is still this frame's
         own_folder = own["frame_folder"] if own else None
+        adopted = frames.get(doc["adopt_from"]) if doc["adopt_from"] else None
+        if own_folder is None and adopted and adopted["frame_folder"]:
+            own_folder = adopted["frame_folder"]  # SD card moved: same frame, same folder (PL-217)
+            logger.info(f"SD card moved from {doc['adopt_from']}: keeping its folder {own_folder}")
 
         user = await _koofr_user(remote)
         switched = False
@@ -653,10 +712,13 @@ async def push(clear_replaced: bool = False) -> bool:
         if not await _upload(remote, doc):
             return False
 
-        done = [old for old in doc["pending_replace"] if await _mark_replaced(remote, old, doc["serial"], frames)]
+        done = [old for old in doc["pending_replace"]
+                if (frames.get(old) or {}).get("frame_folder") == folder  # its record was just replaced by ours
+                or await _mark_replaced(remote, old, doc["serial"], frames)]
         with _lock():
             saved = _load_or_init()
-            saved.update(account=account, frame_folder=folder, last_seen=doc["last_seen"], last_pushed=doc["last_seen"])
+            saved.update(account=account, frame_folder=folder, last_seen=doc["last_seen"], last_pushed=doc["last_seen"],
+                         adopt_from=None)
             saved["pending_replace"] = [s for s in saved["pending_replace"] if s not in done]
             _write_local(saved)
         return True
@@ -753,10 +815,11 @@ async def resolve_swap(moved: bool) -> dict[str, Any]:
         if not old:
             raise RegistryError(409, "There's no SD card move to confirm.")
         doc.update(serial=serial, pending_swap=None, replaced_by=None, replaced_at=None,
-                   last_pushed=None, last_seen=None)
+                   last_pushed=None, last_seen=None, frame_folder=None, adopt_from=None)
         if moved:
             doc["taken_over"] = sorted(set(doc["taken_over"]) | {old})
             doc["pending_replace"] = sorted(set(doc["pending_replace"]) | {old})
+            doc["adopt_from"] = old
         else:
             doc["albums"] = [a for a in doc["albums"] if a["status"] == "active"]
             doc.update(account=None, taken_over=[], pending_replace=[])
