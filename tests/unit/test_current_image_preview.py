@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from src.api.app import FASTAPI_TELEMETRY_OFF
 from src.dashboard import routes
 from src.utils import thumbnails
 
@@ -41,7 +42,7 @@ def albums(tmp_path, monkeypatch):
 
 
 def _client():
-    app = FastAPI()
+    app = FastAPI(telemetry=FASTAPI_TELEMETRY_OFF)
     app.include_router(routes.router)
     return TestClient(app)
 

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from src.api.app import app
+from src.api.app import FASTAPI_TELEMETRY_OFF, app
 from src.api.middleware import UploadSizeLimitMiddleware
 from src.api.routes import contributor
 from src.main import use_disk_tempdir
@@ -33,7 +33,7 @@ def _small_app(limit: int) -> tuple[FastAPI, list]:
     """A tiny app laid out like the real one (limiter outermost, then a
     BaseHTTPMiddleware) with one upload route; records handler calls."""
     calls = []
-    small = FastAPI()
+    small = FastAPI(telemetry=FASTAPI_TELEMETRY_OFF)
     small.add_middleware(_Passthrough)
     small.add_middleware(UploadSizeLimitMiddleware, path_prefix="/up/", max_body_bytes=limit)
 

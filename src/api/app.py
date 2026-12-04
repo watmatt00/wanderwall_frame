@@ -49,7 +49,14 @@ async def lifespan(app: FastAPI):
     yield
 
 
+# FastAPI's built-in OpenTelemetry reporting stays off (PL-223): we don't use it, and with
+# opentelemetry-api 1.46.0 FastAPI (0.161.1 to 0.165.1 at least) wrongly sees telemetry as set up and
+# crashes every request (HTTP 500, get_logger() TypeError in fastapi/telemetry/_asgi.py). Every
+# FastAPI() we create passes this. Older FastAPI versions on the frames accept it too (0.156.1, 0.161.1, 0.162.0 tested).
+FASTAPI_TELEMETRY_OFF = {"tracing": False, "metrics": False, "logs": False}
+
 app = FastAPI(
+    telemetry=FASTAPI_TELEMETRY_OFF,
     title="WanderWall API",
     description="Secure mobile management for Raspberry Pi picture frames",
     version="5.0.0",
