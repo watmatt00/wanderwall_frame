@@ -81,7 +81,8 @@ def frame(tmp_path, monkeypatch):
 
     async def fake_copy(local_dir, remote):
         calls.copies.append((sorted(p.name for p in local_dir.iterdir()), remote))
-        album = pictures / remote.split("KFR_", 1)[1]
+        folder = remote.split(":", 1)[1]
+        album = pictures / (folder[4:] if folder.startswith("KFR_") else folder)
         calls.in_album_at_copy.append(sorted(p.name for p in album.iterdir()) if album.exists() else [])
         return RcloneResult(success=calls.copy_ok, error=None if calls.copy_ok else "network down")
 
@@ -437,3 +438,41 @@ def test_frame_backup_download_delete_upload_round_trip(frame, monkeypatch):
     assert [(a["album"], a["action"], a["restored"]) for a in data["albums"]] == [("trip", "recovered", 1)]
     assert (frame.pictures / "trip" / "a.jpg").read_bytes() == b"old"
     assert {s.id: s.rclone_remote for s in frame.manager.list_sources()} == {"trip": "kfr:KFR_trip"}
+
+
+# --- Any album folder name (PL-216) -------------------------------------------------------
+
+def _with_lvrk_deleted(frame, monkeypatch):
+    """mnbframe-style: this frame's deleted album 'Lawson' on cloud folder LVRK (no KFR_ prefix)."""
+    async def dirs(remote):
+        return ["KFR_trip", "KFR_kframe", "LVRK", "Documents"]
+    monkeypatch.setattr(frame_registry, "rclone_list_dirs", dirs)
+    frame.manager._save_sources(frame.manager.list_sources() + [
+        PhotoSource(id="LVRK", name="Lawson", local_path=str(frame.pictures / "LVRK"), rclone_remote="kfr:LVRK"),
+    ])
+    frame.manager._save_sources([s for s in frame.manager.list_sources() if s.id != "LVRK"])
+
+
+def test_deleted_album_with_any_name_is_offered_and_recovered(frame, monkeypatch):
+    _with_lvrk_deleted(frame, monkeypatch)
+    client = TestClient(app, client=LAN)
+    listed = client.get("/api/albums/recoverable").json()
+    assert [(c["folder"], c["suggested_name"]) for c in listed["cloud"]] == [("LVRK", "Lawson")]
+    assert "Documents" not in [c["folder"] for c in listed["cloud"] + listed["unclaimed"]]
+    data = client.post("/api/albums/recover-cloud", json={"folder": "LVRK", "name": "Lawson"}).json()
+    assert data["ok"], data
+    assert data["cloud_folder"] == "kfr:LVRK"
+
+
+def test_frame_backup_merges_into_album_with_any_folder_name(frame):
+    """A whole-frame backup naming cloud folder LVRK merges into the album on LVRK, whatever its id."""
+    frame.manager._save_sources(frame.manager.list_sources() + [
+        PhotoSource(id="lawson", name="Lawson family", local_path=str(frame.pictures / "lawson"),
+                    rclone_remote="kfr:LVRK"),
+    ])
+    (frame.pictures / "lawson").mkdir()
+    albums = [{"id": "LVRK", "name": "Lawson", "folder": "LVRK", "cloud_folder": "LVRK"}]
+    data = _upload(_frame_tar(albums, {"LVRK/l.jpg": b"l"}), target_id="ignored").json()
+    assert data["ok"], data
+    assert [(a["album"], a["action"]) for a in data["albums"]] == [("lawson", "merged")]
+    assert (frame.pictures / "lawson" / "l.jpg").read_bytes() == b"l"

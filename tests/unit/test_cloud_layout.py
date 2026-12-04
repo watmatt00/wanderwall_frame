@@ -47,10 +47,61 @@ def old_manifest_folder(rclone_remote):
 
 
 @pytest.mark.parametrize("spec", SPECS)
-def test_album_folder_matches_old(spec):
-    """The registry's album folder is unchanged for every input."""
-    assert cl.album_folder(spec) == old_folder_of(spec)
-    assert frame_registry._folder_of(spec) == old_folder_of(spec)
+def test_kfr_folder_matches_old(spec):
+    """kfr_folder is the 5.0.x rule (demo reset keeps it), unchanged for every input."""
+    assert cl.kfr_folder(spec) == old_folder_of(spec)
+
+
+ACCEPT_ANY = {
+    "koofr:KFR_trip": "KFR_trip", "koofr:KFR_trip/": "KFR_trip", "koofr:/KFR_trip": "KFR_trip",
+    "kfr-mnbframe:kfr_mnbframe": "kfr_mnbframe", "kfr-mnbframe:LVRK": "LVRK", "koofr:Documents": "Documents",
+    "koofr:My Photos": "My Photos", "koofr:KFR_bad-name": "KFR_bad-name",
+    "koofr:WanderWall/kframe/KFR_christmas": "WanderWall/kframe/KFR_christmas",
+    "koofr:WanderWall/kframe/LVRK": "WanderWall/kframe/LVRK",
+    # never an album
+    "koofr:": None, "koofr:/": None, "koofr:WanderWall": None, "koofr:WanderWall/kframe": None,
+    "koofr:KFR_x/sub": None, "koofr:Other/kframe/KFR_x": None, "koofr:.picframe": None,
+    "koofr:WanderWall/kframe/.frame.yaml": None, "koofr:WanderWall/../KFR_x": None, "koofr:a:b": None,
+    "/home/pi/Pictures/x": None, "~/Pictures/x": None, None: None, "": None,
+}
+
+
+@pytest.mark.parametrize("spec,expected", ACCEPT_ANY.items())
+def test_album_folder_accepts_any_name(spec, expected):
+    """PL-216: the frame's own album counts whatever its name; the registry stores its path."""
+    assert cl.album_folder(spec) == expected
+    assert frame_registry._folder_of(spec) == expected
+
+
+@pytest.mark.parametrize("name,ok", [
+    ("KFR_x", True), ("LVRK", True), ("My Photos", True), ("x" * 100, True),
+    ("", False), (".hidden", False), ("..", False), ("a/b", False), ("a\\b", False), ("a:b", False),
+    (" lead", False), ("trail ", False), ("tab\there", False), ("x" * 101, False), (None, False), (5, False),
+])
+def test_valid_folder_name(name, ok):
+    assert cl.valid_folder_name(name) is ok
+
+
+def test_album_display_name():
+    assert cl.album_display_name("KFR_big_trip") == "big trip"
+    assert cl.album_display_name("kfr_mnbframe") == "mnbframe"
+    assert cl.album_display_name("WanderWall/kframe/KFR_home") == "home"
+    assert cl.album_display_name("LVRK") == "LVRK"
+    assert cl.album_display_name("KFR_") == "KFR_"
+
+
+def test_frame_paths():
+    assert cl.frames_root("koofr") == "koofr:WanderWall"
+    assert cl.frame_dir("koofr", "kframe") == "koofr:WanderWall/kframe"
+    assert cl.frame_record("koofr", "kframe") == "koofr:WanderWall/kframe/.frame.yaml"
+
+
+def test_free_frame_folder():
+    taken = {"kframe", "Mo_s_Frame"}
+    assert cl.free_frame_folder("kframe", taken) == "kframe_2"
+    assert cl.free_frame_folder("Mo's frame", taken) == "Mo_s_frame_2"
+    assert cl.free_frame_folder("bfframe", taken) == "bfframe"
+    assert {"kframe_2", "Mo_s_frame_2", "bfframe"} <= taken
 
 
 @pytest.mark.parametrize("spec", SPECS)

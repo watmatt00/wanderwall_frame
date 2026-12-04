@@ -170,7 +170,7 @@ async def save_baseline() -> dict[str, Any]:
         current = sources.source_manager.list_sources()
         albums = []
         for source in current:
-            folder = frame_registry._folder_of(source.rclone_remote)
+            folder = cloud_layout.kfr_folder(source.rclone_remote)  # demo keeps the KFR_ rule (PL-213)
             if not folder:
                 raise DemoResetError(409, f"Album '{source.name}' has no cloud folder, so it can't be restored.")
             albums.append((source, folder))
@@ -349,7 +349,7 @@ async def reset_to_baseline() -> dict[str, Any]:
         for album in wanted:
             folder = album["folder"]
             source = next((s for s in sources.source_manager.list_sources()
-                           if frame_registry._folder_of(s.rclone_remote) == folder), None)
+                           if cloud_layout.kfr_folder(s.rclone_remote) == folder), None)
             if source is None:
                 source = await asyncio.to_thread(
                     sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, folder))

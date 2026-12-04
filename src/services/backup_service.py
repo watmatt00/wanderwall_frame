@@ -226,12 +226,13 @@ def read_frame_manifest(archive: Path) -> Optional[dict]:
         if not isinstance(a, dict):
             raise ValueError("Malformed album in the whole-frame backup's manifest.")
         aid, folder, name = str(a.get("id") or ""), str(a.get("folder") or ""), str(a.get("name") or "").strip()
-        cloud = a.get("cloud_folder")
+        # Any album folder name (PL-216: LVRK, kfr_mnbframe), at the top or in a frame folder
+        cloud = str(a.get("cloud_folder") or "").strip("/")
         if not (SAFE_NAME_RE.match(aid) and SAFE_NAME_RE.match(folder) and 1 <= len(name) <= 50):
             raise ValueError(f"Malformed album in the whole-frame backup's manifest: {aid or '?'}")
         albums.append({
             "id": aid, "name": name, "folder": folder,
-            "cloud_folder": str(cloud) if cloud and SAFE_NAME_RE.match(str(cloud)) else None,
+            "cloud_folder": cloud if cloud_layout.valid_album_path(cloud) else None,
             "photo_count": int(a.get("photo_count") or 0),
         })
     if len({a["folder"] for a in albums}) != len(albums):

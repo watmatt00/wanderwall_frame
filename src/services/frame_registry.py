@@ -1,13 +1,19 @@
 """
 WanderWall - Frame album registry (PL-147 follow-up).
 
-Each frame keeps a list of the albums it owns: every cloud folder (KFR_*) it
-has used, active or deleted. Recover Albums uses it to tell this frame's
-folders apart from other frames' when several frames share one Koofr account.
+Each frame keeps a list of the albums it owns: every cloud folder it has
+used, active or deleted, whatever its name (PL-216: `LVRK` and `kfr_mnbframe`
+count). Recover Albums uses it to tell this frame's folders apart from other
+frames' when several frames share one Koofr account.
 
 - Local copy:  ~/.wanderwall/frame_albums.yaml
-- Cloud copy:  <koofr remote>:.picframe/frames/<pi-serial>.yaml — outside the
-  KFR_* folders, so sync, photo counts and the traffic light never see it
+- Cloud copy:  <koofr remote>:WanderWall/<frame folder>/.frame.yaml (PL-216),
+  one level above the album folders, so sync, photo counts and the traffic
+  light never see it. The frame finds its folder by serial; a new one is named
+  after the frame (`_2`… if taken). Frames on 5.0.x wrote
+  .picframe/frames/<pi-serial>.yaml: it is still read (a record in WanderWall/
+  wins for the same serial) and never written; the first push copies a
+  frame's old record across. The old file stays until PL-212's clean-up.
 
 Rules:
 - Each frame writes only its own cloud file. The one exception is a takeover,
@@ -18,7 +24,7 @@ Rules:
   card moves to another Pi, the serial in the local copy no longer matches the
   board, and the dashboard asks once whether the card was moved or copied.
 - The account is marked `dedicated` only when the frame first claims it and
-  every KFR_* folder there is its own; otherwise `shared`. A dedicated
+  every KFR_* folder at the top is its own; otherwise `shared`. A dedicated
   account counts as shared again as soon as another frame's file appears.
 - The list belongs to one Koofr account (`koofr_user`). When the frame is
   moved to another account (Save & Verify with a new login), the next push
@@ -42,7 +48,7 @@ from src.config.settings import get_settings
 from src.services import source_manager as sources
 from src.services.source_manager import PhotoSource, find_koofr_remote
 from src.utils import cloud_layout
-from src.utils.rclone import rclone_cat, rclone_copyto, rclone_list_dirs, rclone_list_files
+from src.utils.rclone import rclone_cat, rclone_copyto, rclone_find_files, rclone_list_dirs, rclone_list_files
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +130,7 @@ def _seen_recently(last_seen: Any) -> bool:
 # --- Documents -----------------------------------------------------------------
 
 def _folder_of(rclone_remote: Optional[str]) -> Optional[str]:
-    """The KFR_* folder of an album's rclone remote ("koofr:KFR_trip" → "KFR_trip"), or None."""
+    """The album folder of an album's rclone remote, any name ("koofr:KFR_trip" → "KFR_trip"), or None."""
     return cloud_layout.album_folder(rclone_remote)
 
 
@@ -133,14 +139,14 @@ def _clean_albums(raw: Any) -> list[dict[str, Any]]:
     albums = []
     seen = set()
     for a in raw if isinstance(raw, list) else []:
-        if not isinstance(a, dict) or not FOLDER_RE.match(str(a.get("folder", ""))):
+        if not isinstance(a, dict) or not cloud_layout.valid_album_path(a.get("folder")):
             continue
         if a["folder"] in seen:
             continue
         seen.add(a["folder"])
         entry = {
             "folder": a["folder"],
-            "name": str(a.get("name") or a["folder"][4:].replace("_", " "))[:50],
+            "name": str(a.get("name") or cloud_layout.album_display_name(a["folder"]))[:50],
             "status": "active" if a.get("status") == "active" else "deleted",
         }
         if entry["status"] == "deleted" and a.get("deleted_at"):
@@ -178,6 +184,9 @@ def _parse_doc(text: str) -> Optional[dict[str, Any]]:
     doc["pending_swap"] = _clean_serial(data.get("pending_swap"))
     doc["pending_replace"] = [s for s in data.get("pending_replace") or [] if _clean_serial(s)]
     doc["last_pushed"] = str(data["last_pushed"]) if data.get("last_pushed") else None
+    # The frame's folder under WanderWall/, as last pushed (PL-216); cloud_frames sets it on cloud copies
+    folder = data.get("frame_folder")
+    doc["frame_folder"] = folder if cloud_layout.valid_folder_name(folder) else None
     return doc
 
 
@@ -267,7 +276,7 @@ def _reconcile(doc: dict[str, Any], current: list[PhotoSource]) -> bool:
 
 def _reset_for_account(doc: dict[str, Any]) -> None:
     """Start a fresh list for a new Koofr account; _reconcile adds the albums on the frame."""
-    doc.update(account=None, albums=[], taken_over=[], pending_replace=[],
+    doc.update(account=None, albums=[], taken_over=[], pending_replace=[], frame_folder=None,
                replaced_by=None, replaced_at=None, last_seen=None, last_pushed=None)
 
 
@@ -403,7 +412,8 @@ async def _from_other_account(remote: str, doc: dict[str, Any]) -> Optional[bool
     Returns:
         True/False, or None if the cloud couldn't be listed
     """
-    deleted = {a["folder"] for a in doc["albums"] if a["status"] == "deleted"}
+    # Lists from before koofr_user only hold top-level folders; WanderWall/ entries are newer (PL-216)
+    deleted = {a["folder"] for a in doc["albums"] if a["status"] == "deleted" and "/" not in a["folder"]}
     if not deleted:
         return False
     dirs = await rclone_list_dirs(cloud_layout.account_root(remote))
@@ -413,16 +423,30 @@ async def _from_other_account(remote: str, doc: dict[str, Any]) -> Optional[bool
 
 
 def _cloud_path(remote: str, serial: str) -> str:
-    """A frame's registry file in the cloud."""
+    """A 5.0.x frame's registry file in the cloud (.picframe/frames/<serial>.yaml)."""
     return cloud_layout.registry_file(remote, serial)
 
 
+def _record_path(remote: str, doc: dict[str, Any]) -> str:
+    """Where a frame's cloud record lives: its .frame.yaml, or the 5.0.x file if it has no frame folder."""
+    if doc.get("frame_folder"):
+        return cloud_layout.frame_record(remote, doc["frame_folder"])
+    return _cloud_path(remote, doc["serial"])
+
+
 async def cloud_frames(remote: str) -> Optional[dict[str, dict[str, Any]]]:
-    """Every frame's registry file on the account, by serial; None if they couldn't be read."""
+    """
+    Every frame's record on the account, by serial; None if they couldn't be read.
+
+    Reads WanderWall/*/.frame.yaml (sets `frame_folder`) and the 5.0.x
+    .picframe/frames/<serial>.yaml; for the same serial the WanderWall/ record wins.
+    Two frame folders with one serial: the one seen last wins.
+    """
     names = await rclone_list_files(cloud_layout.registry_dir(remote))
-    if names is None:
+    records = await rclone_find_files(cloud_layout.frames_root(remote), f"/*/{cloud_layout.FRAME_RECORD}", 2)
+    if names is None or records is None:
         return None
-    frames = {}
+    frames: dict[str, dict[str, Any]] = {}
     for name in names:
         serial = name[:-5] if name.endswith(".yaml") else ""
         if not SERIAL_RE.match(serial):
@@ -432,20 +456,58 @@ async def cloud_frames(remote: str) -> Optional[dict[str, dict[str, Any]]]:
             return None
         doc = _parse_doc(data.decode(errors="replace"))
         if doc is not None and doc["serial"] == serial:
+            doc["frame_folder"] = None
             frames[serial] = doc
         else:
             logger.warning(f"Ignoring unreadable frame registry {CLOUD_DIR}/{name}")
+    new: dict[str, dict[str, Any]] = {}
+    for path in sorted(records):
+        folder = path.split("/", 1)[0]
+        if path != f"{folder}/{cloud_layout.FRAME_RECORD}" or not cloud_layout.valid_folder_name(folder):
+            continue
+        data = await rclone_cat(cloud_layout.frame_record(remote, folder))
+        if data is None:
+            return None
+        doc = _parse_doc(data.decode(errors="replace"))
+        if doc is None or not doc["serial"]:
+            logger.warning(f"Ignoring unreadable frame record {cloud_layout.ROOT}/{path}")
+            continue
+        doc["frame_folder"] = folder
+        seen = new.get(doc["serial"])
+        if seen is not None:
+            logger.warning(f"Frame {doc['serial']} has two folders: {seen['frame_folder']} and {folder}")
+            if (doc["last_seen"] or "") <= (seen["last_seen"] or ""):
+                continue
+        new[doc["serial"]] = doc
+    frames.update(new)
     return frames
 
 
+async def _own_folder(remote: str, doc: dict[str, Any], found: Optional[str]) -> Optional[str]:
+    """
+    This frame's folder under WanderWall/: `found` (the folder its record is in), else a new name.
+
+    A new name is the frame name cleaned (`_2`… if any folder there has it).
+    None if WanderWall/ couldn't be listed.
+    """
+    if found:
+        return found
+    taken = await rclone_list_dirs(cloud_layout.frames_root(remote))
+    if taken is None:
+        return None
+    folder = cloud_layout.free_frame_folder(doc["frame_name"] or get_settings().frame.name, set(taken))
+    logger.info(f"Frame record goes to {cloud_layout.ROOT}/{folder}/{cloud_layout.FRAME_RECORD}")
+    return folder
+
+
 async def _upload(remote: str, doc: dict[str, Any]) -> bool:
-    """Write a registry document to its cloud file (cloud fields only)."""
+    """Write a registry document to its cloud record (cloud fields only); see _record_path."""
     LOCAL_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = LOCAL_PATH.with_name(f".upload-{doc['serial']}.yaml")
     tmp.write_text(yaml.safe_dump({k: doc[k] for k in CLOUD_FIELDS}, sort_keys=False, default_flow_style=False))
     os.chmod(tmp, 0o600)
     try:
-        result = await rclone_copyto(tmp, _cloud_path(remote, doc["serial"]))
+        result = await rclone_copyto(tmp, _record_path(remote, doc))
     finally:
         tmp.unlink(missing_ok=True)
     if not result.success:
@@ -499,6 +561,8 @@ async def push(clear_replaced: bool = False) -> bool:
         if frames is None:
             return False
         own = frames.pop(doc["serial"], None)
+        # Kept even when `own` is dropped below (new account): the record's folder is still this frame's
+        own_folder = own["frame_folder"] if own else None
 
         user = await _koofr_user(remote)
         switched = False
@@ -530,16 +594,18 @@ async def push(clear_replaced: bool = False) -> bool:
             _reconcile(doc, sources.source_manager.list_sources())
             _write_local(doc)
 
+        folder = await _own_folder(remote, doc, own_folder)
+        if folder is None:
+            return False
         account = doc["account"] or await _decide_account(remote, doc, frames)
-        doc["account"] = account
-        doc["last_seen"] = _now()
+        doc.update(account=account, frame_folder=folder, last_seen=_now())
         if not await _upload(remote, doc):
             return False
 
         done = [old for old in doc["pending_replace"] if await _mark_replaced(remote, old, doc["serial"], frames)]
         with _lock():
             saved = _load_or_init()
-            saved.update(account=account, last_seen=doc["last_seen"], last_pushed=doc["last_seen"])
+            saved.update(account=account, frame_folder=folder, last_seen=doc["last_seen"], last_pushed=doc["last_seen"])
             saved["pending_replace"] = [s for s in saved["pending_replace"] if s not in done]
             _write_local(saved)
         return True
@@ -549,9 +615,13 @@ async def push(clear_replaced: bool = False) -> bool:
 
 async def cloud_view() -> dict[str, Any]:
     """
-    Unused KFR_* cloud folders, split into this frame's and unclaimed, plus other frames.
+    Unused cloud folders, split into this frame's and unclaimed, plus other frames.
 
-    A folder another frame claims is never included.
+    This frame's: folders on its list (any name, PL-216, at the top or in a
+    frame folder after a takeover) and every folder in its own WanderWall/
+    folder. Unclaimed: KFR_* folders at the top that no frame lists. A folder
+    another frame claims is never offered as unclaimed, and nothing in another
+    frame's folder is offered unless this frame's list has it.
 
     Returns:
         remote, mine [{folder, name, deleted_at}], unclaimed [{folder}], dedicated,
@@ -567,11 +637,23 @@ async def cloud_view() -> dict[str, Any]:
     if dirs is None or frames is None:
         raise RegistryError(502, "Couldn't list the cloud storage folders.")
     doc = local_doc()
-    frames.pop(doc["serial"], None)
+    own = frames.pop(doc["serial"], None)
+    own_folder = (own or {}).get("frame_folder") or doc["frame_folder"]
 
     used = {_folder_of(s.rclone_remote) for s in sources.source_manager.list_sources()}
     mine = {a["folder"]: a for a in doc["albums"]}
     claimed = {a["folder"] for other in frames.values() for a in other["albums"]}
+    found = [d for d in dirs if cloud_layout.valid_album_path(d) and (FOLDER_RE.match(d) or d in mine)]
+    parents = {own_folder} if own_folder else set()
+    parents |= {f.split("/")[1] for f in mine if f.startswith(cloud_layout.ROOT + "/")}
+    for parent in sorted(parents):
+        subdirs = await rclone_list_dirs(cloud_layout.frame_dir(remote, parent))
+        if subdirs is None:
+            raise RegistryError(502, "Couldn't list the cloud storage folders.")
+        for sub in subdirs:
+            path = f"{cloud_layout.ROOT}/{parent}/{sub}"
+            if cloud_layout.valid_album_path(path) and (parent == own_folder or path in mine):
+                found.append(path)
     result: dict[str, Any] = {
         "remote": remote,
         "mine": [],
@@ -579,10 +661,13 @@ async def cloud_view() -> dict[str, Any]:
         "dedicated": doc["account"] == "dedicated" and not frames,
         "frames": [],
     }
-    for folder in sorted(d for d in dirs if FOLDER_RE.match(d) and d not in used):
+    for folder in sorted(set(found) - used):
         if folder in mine:
             result["mine"].append({"folder": folder, "name": mine[folder]["name"],
                                    "deleted_at": mine[folder].get("deleted_at")})
+        elif "/" in folder:  # in this frame's own folder
+            result["mine"].append({"folder": folder, "name": cloud_layout.album_display_name(folder),
+                                   "deleted_at": None})
         elif folder not in claimed:
             result["unclaimed"].append({"folder": folder})
     for serial, other in sorted(frames.items(), key=lambda kv: kv[1]["last_seen"] or "", reverse=True):

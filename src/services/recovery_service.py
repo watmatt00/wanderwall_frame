@@ -48,7 +48,6 @@ FREE_SPACE_MARGIN = backup_service.FREE_SPACE_MARGIN
 # An upload can be a whole-frame backup (PL-164), so the limit is high; free space caps it too
 MAX_UPLOAD_BYTES = 16 * 1024 ** 3
 FRAME_MAX_FILES = 200_000
-CLOUD_FOLDER_RE = cloud_layout.FOLDER_RE
 BACKUP_NAME_RE = re.compile(r"^(?P<id>[a-z0-9_-]+)_(?P<ts>\d{4}-\d{2}-\d{2}_\d{6})\.tar\.gz$")
 COUNT_TIMEOUT_SECONDS = 15
 
@@ -506,7 +505,7 @@ async def list_recoverable_cloud_folders() -> dict[str, Any]:
         return {
             "folder": e["folder"],
             "photo_count": counts[e["folder"]],
-            "suggested_name": e.get("name") or e["folder"][4:].replace("_", " "),
+            "suggested_name": e.get("name") or cloud_layout.album_display_name(e["folder"]),
             "deleted_at": e.get("deleted_at"),
         }
 
@@ -529,7 +528,7 @@ async def recover_from_cloud(folder: str, name: str, allow_unclaimed: bool = Fal
     Returns:
         album, name, cloud_folder, sync_started, message
     """
-    if not CLOUD_FOLDER_RE.match(folder):
+    if not cloud_layout.valid_album_path(folder):
         raise RecoveryError(400, f"Invalid cloud folder: {folder}")
     name = name.strip()
     if not 1 <= len(name) <= 50:

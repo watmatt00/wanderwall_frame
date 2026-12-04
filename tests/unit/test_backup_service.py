@@ -156,3 +156,21 @@ def test_route_create_all_reports_no_space(frame, monkeypatch):
     _no_space(monkeypatch)
     r = TestClient(app, client=LAN).post("/api/tools/backup/all/create").json()
     assert not r["ok"] and "Not enough free space" in r["error"]
+
+
+def test_read_frame_manifest_keeps_any_cloud_folder(frame):
+    """PL-216: LVRK, kfr_mnbframe and WanderWall/<frame>/<album> are kept; unsafe paths are dropped."""
+    import io
+    import yaml
+    clouds = ["LVRK", "kfr_mnbframe", "/KFR_x/", "WanderWall/kframe/KFR_home", "../etc", "Documents/sub",
+              ".hidden", None]
+    manifest = yaml.safe_dump({"kind": backup_service.MANIFEST_KIND, "version": 1, "frame_name": "mnbframe",
+                               "albums": [{"id": f"a{i}", "name": f"A{i}", "folder": f"a{i}", "cloud_folder": c}
+                                          for i, c in enumerate(clouds)]}).encode()
+    path = frame.backups / "frame_mnbframe_2026-12-04_100000.tar.gz"
+    with tarfile.open(path, "w:gz") as tf:
+        info = tarfile.TarInfo(backup_service.MANIFEST_NAME)
+        info.size = len(manifest)
+        tf.addfile(info, io.BytesIO(manifest))
+    got = [a["cloud_folder"] for a in backup_service.read_frame_manifest(path)["albums"]]
+    assert got == ["LVRK", "kfr_mnbframe", "KFR_x", "WanderWall/kframe/KFR_home", None, None, None, None]

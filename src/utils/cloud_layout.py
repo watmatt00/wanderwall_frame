@@ -6,12 +6,16 @@ move to one `WanderWall/<frame>/` folder per frame (epic PL-212) changes one
 place. An rclone remote spec is "<remote name>:<path inside the account>",
 e.g. "kfr_tkframe:KFR_beach".
 
-Today (5.0.x) albums sit at the top of the account as KFR_<id>, and the frame
-registry sits in `.picframe/frames/`. This module builds exactly those paths.
-`parse_remote` already understands the planned layout
-(`WanderWall/<frame>/<album>`), so readers can be switched over before
-anything moves; the rules for which folders count as albums stay as they are
-until PL-216 (accept any album folder).
+Albums still sit at the top of the account as KFR_<id> (new albums move into
+`WanderWall/<frame>/` with PL-215). Each frame's record is
+`WanderWall/<frame folder>/.frame.yaml` (PL-216); frames on 5.0.x wrote
+`.picframe/frames/<serial>.yaml`, which is still read.
+
+An album is the frame's because of where it is or what points to it, never its
+name (PL-216): any folder the frame's own sources point to (`album_folder`), at
+the top of the account or as WanderWall/<frame>/<album>. Scanning the top of
+the account for folders nobody uses still looks only at KFR_* (`FOLDER_RE`):
+personal folders live there.
 """
 
 import re
@@ -24,11 +28,16 @@ ALBUM_PREFIX = "KFR_"
 FOLDER_RE = re.compile(r"^KFR_[A-Za-z0-9_]+$")
 # Root folder of the planned layout: WanderWall/<frame>/<album>
 ROOT = "WanderWall"
-# Kept from v4: the Koofr account is shared by all frames, so this cloud path can't follow the rename
+# Where frames on 5.0.x keep their record; read until no frame writes it (PL-216)
 REGISTRY_DIR = ".picframe/frames"
+# A frame's own record, inside its frame folder, one level above its albums
+FRAME_RECORD = ".frame.yaml"
 REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # Longest frame folder name; frame names are free text
 FRAME_FOLDER_MAX = 60
+# Longest folder name accepted from the cloud or a file (album or frame folder)
+NAME_MAX = 100
+_BAD_NAME_RE = re.compile(r"[\x00-\x1f\x7f/\\:]")
 
 
 @dataclass(frozen=True)
@@ -97,16 +106,76 @@ def registry_file(remote: str, serial: str) -> str:
     return f"{remote}:{REGISTRY_DIR}/{serial}.yaml"
 
 
+def frames_root(remote: str) -> str:
+    """The folder holding every frame folder ("koofr" → "koofr:WanderWall")."""
+    return f"{remote}:{ROOT}"
+
+
+def frame_dir(remote: str, frame_folder: str) -> str:
+    """One frame's folder ("koofr", "kframe" → "koofr:WanderWall/kframe")."""
+    return f"{remote}:{ROOT}/{frame_folder}"
+
+
+def frame_record(remote: str, frame_folder: str) -> str:
+    """One frame's record ("koofr:WanderWall/kframe/.frame.yaml")."""
+    return f"{remote}:{ROOT}/{frame_folder}/{FRAME_RECORD}"
+
+
+def valid_folder_name(name: object) -> bool:
+    """
+    A folder name the frame accepts from the cloud or a file, whatever its prefix.
+
+    1–NAME_MAX characters; no "/", "\\", ":" or control characters; no leading dot
+    (so never "." or ".."); no spaces at either end.
+    """
+    return (isinstance(name, str) and 1 <= len(name) <= NAME_MAX and not name.startswith(".")
+            and name == name.strip() and not _BAD_NAME_RE.search(name))
+
+
+def valid_album_path(path: object) -> bool:
+    """
+    An album folder as the registry stores it: its path inside the account.
+
+    Either one folder at the top ("KFR_trip", "LVRK", but never "WanderWall"
+    itself) or WanderWall/<frame>/<album>.
+    """
+    if not isinstance(path, str):
+        return False
+    parts = path.split("/")
+    if len(parts) == 1:
+        return parts[0] != ROOT and valid_folder_name(parts[0])
+    return len(parts) == 3 and parts[0] == ROOT and all(valid_folder_name(p) for p in parts[1:])
+
+
 def album_folder(spec: Optional[str]) -> Optional[str]:
     """
-    The album folder the frame registry tracks for a remote spec, or None.
+    The album folder of one of the frame's own albums, as the registry stores it; None if none.
 
-    Today's rule: a KFR_* folder at the top of the account ("koofr:KFR_trip" → "KFR_trip").
+    Any name (PL-216): "kfr-mnbframe:LVRK" → "LVRK",
+    "koofr:WanderWall/kframe/KFR_trip" → "WanderWall/kframe/KFR_trip".
+    """
+    cp = parse_remote(spec)
+    return cp.path if cp is not None and valid_album_path(cp.path) else None
+
+
+def kfr_folder(spec: Optional[str]) -> Optional[str]:
+    """
+    The 5.0.x rule: a KFR_* folder at the top of the account ("koofr:KFR_trip" → "KFR_trip"), or None.
+
+    Demo reset keeps it until PL-213 scopes it to the frame folder.
     """
     cp = parse_remote(spec)
     if cp is None or not cp.top_level or not FOLDER_RE.match(cp.path):
         return None
     return cp.path
+
+
+def album_display_name(path: str) -> str:
+    """A name for an album folder with no name on record ("WanderWall/kf/KFR_big_trip" → "big trip")."""
+    last = path.rsplit("/", 1)[-1]
+    if last[:len(ALBUM_PREFIX)].upper() == ALBUM_PREFIX:
+        last = last[len(ALBUM_PREFIX):]
+    return last.replace("_", " ").strip() or path.rsplit("/", 1)[-1]
 
 
 def raw_path(spec: Optional[str]) -> Optional[str]:
@@ -163,3 +232,19 @@ def frame_folder_name(frame_name: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_-]", "_", frame_name.strip())
     name = name.lstrip("._-")[:FRAME_FOLDER_MAX].rstrip("_")
     return name or "frame"
+
+
+def free_frame_folder(frame_name: str, taken: set[str]) -> str:
+    """
+    The frame's folder name, or with _2, _3… when another folder under WanderWall/ has it.
+
+    `taken` holds the names already there (compared case-insensitively); the chosen name is added.
+    """
+    base = frame_folder_name(frame_name)
+    lowered = {t.lower() for t in taken}
+    folder, n = base, 1
+    while folder.lower() in lowered:
+        n += 1
+        folder = f"{base}_{n}"
+    taken.add(folder)
+    return folder

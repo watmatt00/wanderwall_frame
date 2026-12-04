@@ -1,10 +1,12 @@
 """
 Unit tests: the frame album registry (PL-147 follow-up) — each frame's list of
-the albums it owns, kept locally and in the cloud (.picframe/frames/<serial>.yaml),
-through deletes, reinstalls, SD card moves and takeovers. The cloud is faked.
+the albums it owns, kept locally and in the cloud (WanderWall/<frame>/.frame.yaml since
+PL-216; frames on 5.0.x wrote .picframe/frames/<serial>.yaml, still read), through
+deletes, reinstalls, SD card moves and takeovers. The cloud is faked.
 """
 
 import asyncio
+import fnmatch
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +28,8 @@ KF = "10000000aaaa0001"     # kframe
 @pytest.fixture
 def cloud(tmp_path, monkeypatch):
     """A fake Koofr account (remote "kfr"), a temp registry and albums, on board TK."""
-    state = SimpleNamespace(files={}, dirs=["Documents"], board=TK, upload_ok=True, user="me@example.com")
+    state = SimpleNamespace(files={}, dirs=["Documents"], subdirs={}, board=TK, upload_ok=True,
+                            user="me@example.com", list_ok=True)
 
     async def list_files(remote):
         prefix = remote.rstrip("/") + "/"
@@ -42,7 +45,23 @@ def cloud(tmp_path, monkeypatch):
         return RcloneResult(success=True)
 
     async def list_dirs(remote):
-        return list(state.dirs)
+        """Top level: state.dirs. Deeper: state.subdirs plus folders holding files ([] if none)."""
+        if not state.list_ok:
+            return None
+        if remote == "kfr:":
+            return list(state.dirs)
+        prefix = remote.rstrip("/") + "/"
+        found = list(state.subdirs.get(remote, []))
+        for p in state.files:
+            rest = p[len(prefix):] if p.startswith(prefix) else ""
+            if "/" in rest and rest.split("/", 1)[0] not in found:
+                found.append(rest.split("/", 1)[0])
+        return found
+
+    async def find_files(remote, include, max_depth):
+        prefix = remote.rstrip("/") + "/"
+        rel = [p[len(prefix):] for p in state.files if p.startswith(prefix)]
+        return [r for r in rel if r.count("/") < max_depth and fnmatch.fnmatch(r, include.lstrip("/"))]
 
     async def koofr():
         return "kfr"
@@ -54,6 +73,7 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(reg, "rclone_cat", cat)
     monkeypatch.setattr(reg, "rclone_copyto", copyto)
     monkeypatch.setattr(reg, "rclone_list_dirs", list_dirs)
+    monkeypatch.setattr(reg, "rclone_find_files", find_files)
     monkeypatch.setattr(reg, "_koofr_remote", koofr)
     monkeypatch.setattr(reg, "_koofr_user", koofr_user)
     monkeypatch.setattr(reg, "board_serial", lambda: state.board)
@@ -83,8 +103,20 @@ def _remove(cloud, sid):
     cloud.manager._save_sources([s for s in cloud.manager.list_sources() if s.id != sid])
 
 
+def _record_key(cloud, serial):
+    """The cloud key of a frame's .frame.yaml (found by serial, as the frame does), or KeyError."""
+    for key, data in cloud.files.items():
+        if fnmatch.fnmatch(key, "kfr:WanderWall/*/.frame.yaml") and yaml.safe_load(data).get("serial") == serial:
+            return key
+    raise KeyError(serial)
+
+
 def _cloud_doc(cloud, serial):
-    return yaml.safe_load(cloud.files[f"kfr:.picframe/frames/{serial}.yaml"])
+    """A frame's record in WanderWall/, else its 5.0.x file."""
+    try:
+        return yaml.safe_load(cloud.files[_record_key(cloud, serial)])
+    except KeyError:
+        return yaml.safe_load(cloud.files[f"kfr:.picframe/frames/{serial}.yaml"])
 
 
 def _put_frame(cloud, serial, name, albums, last_seen="2020-01-01T00:00:00+00:00", **extra):
@@ -121,12 +153,14 @@ def test_albums_are_marked_deleted_never_removed(cloud):
 def test_legacy_deletions_are_folded_in(cloud):
     reg.LEGACY_DELETED_PATH.write_text(yaml.safe_dump({"albums": [
         {"id": "old", "name": "Old", "rclone_remote": "koofr:KFR_old", "deleted_at": "2026-10-18T10:00:00+00:00"},
-        {"id": "bad", "name": "Bad", "rclone_remote": "koofr:Documents"},
+        {"id": "linked", "name": "Linked", "rclone_remote": "koofr:Documents"},  # any name counts (PL-216)
+        {"id": "bad", "name": "Bad", "rclone_remote": "koofr:.hidden"},
     ]}))
     doc = reg.local_doc()
     assert doc["serial"] == TK
     assert doc["albums"] == [{"folder": "KFR_old", "name": "Old", "status": "deleted",
-                              "deleted_at": "2026-10-18T10:00:00+00:00"}]
+                              "deleted_at": "2026-10-18T10:00:00+00:00"},
+                             {"folder": "Documents", "name": "Linked", "status": "deleted"}]
 
 
 def test_board_serial_from_cpuinfo(tmp_path, monkeypatch):
@@ -277,7 +311,7 @@ def test_taken_over_frame_sees_banner_and_can_undo(cloud):
     asyncio.run(reg.push())
     doc = _cloud_doc(cloud, TK)
     doc.update(replaced_by=NEW, replaced_at="2026-10-19T12:00:00+00:00")
-    cloud.files[f"kfr:.picframe/frames/{TK}.yaml"] = yaml.safe_dump(doc).encode()
+    cloud.files[_record_key(cloud, TK)] = yaml.safe_dump(doc).encode()  # another frame took it over
 
     asyncio.run(reg.push())
     assert reg.banner() == {"pending_swap": None, "replaced_by": "…" + NEW[-6:],
@@ -392,3 +426,152 @@ def test_unlistable_cloud_skips_the_push(cloud, monkeypatch):
     monkeypatch.setattr(reg, "rclone_list_dirs", no_dirs)
     assert asyncio.run(reg.push()) is False
     assert _statuses(reg.local_doc()) == {"KFR_old": "deleted"}
+
+
+# --- Frame record in WanderWall/<frame>/.frame.yaml (PL-216) ------------------------------
+
+def _put_record(cloud, folder, serial, name, albums, last_seen="2020-01-01T00:00:00+00:00", **extra):
+    """A frame record in WanderWall/<folder>/.frame.yaml (a frame on 5.1)."""
+    doc = {"serial": serial, "frame_name": name, "last_seen": last_seen, "albums": albums, **extra}
+    cloud.files[f"kfr:WanderWall/{folder}/.frame.yaml"] = yaml.safe_dump(doc).encode()
+
+
+def test_first_push_writes_the_frame_record_only(cloud):
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is True
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tkframe/.frame.yaml"
+    assert f"kfr:.picframe/frames/{TK}.yaml" not in cloud.files
+    assert reg.local_doc()["frame_folder"] == "tkframe"
+    assert "frame_folder" not in _cloud_doc(cloud, TK)  # local-only
+
+
+def test_old_record_is_copied_across_and_left_in_place(cloud):
+    """Reinstall on 5.1: albums come back from the 5.0.x file; the file itself isn't touched."""
+    _put_frame(cloud, TK, "tkframe", [{"folder": "KFR_old", "name": "Old", "status": "deleted"}])
+    old = cloud.files[f"kfr:.picframe/frames/{TK}.yaml"]
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is True
+    assert _statuses(_cloud_doc(cloud, TK)) == {"KFR_old": "deleted", "KFR_trip": "active"}
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tkframe/.frame.yaml"
+    assert cloud.files[f"kfr:.picframe/frames/{TK}.yaml"] == old
+
+
+def test_own_folder_is_found_by_serial(cloud):
+    """Renamed frame (or folder renamed by hand): it keeps writing to the folder its record is in."""
+    _put_record(cloud, "old_name", TK, "old name", [{"folder": "KFR_old", "name": "Old", "status": "deleted"}])
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is True
+    assert _record_key(cloud, TK) == "kfr:WanderWall/old_name/.frame.yaml"
+    assert "kfr:WanderWall/tkframe/.frame.yaml" not in cloud.files
+    assert _statuses(_cloud_doc(cloud, TK)) == {"KFR_old": "deleted", "KFR_trip": "active"}
+
+
+def test_taken_folder_name_gets_a_suffix(cloud):
+    """Another frame (or a stray folder) already has WanderWall/tkframe: this one goes to tkframe_2."""
+    _put_record(cloud, "TKframe", KF, "tkframe", [])
+    cloud.subdirs["kfr:WanderWall"] = ["tkframe_2_not"]
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is True
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tkframe_2/.frame.yaml"
+    assert yaml.safe_load(cloud.files["kfr:WanderWall/TKframe/.frame.yaml"])["serial"] == KF
+
+
+def test_frames_are_read_from_both_places_new_wins(cloud):
+    _put_frame(cloud, KF, "kframe old", [{"folder": "KFR_a", "name": "A", "status": "active"}])
+    _put_record(cloud, "kframe", KF, "kframe", [{"folder": "KFR_b", "name": "B", "status": "active"}])
+    _put_frame(cloud, NEW, "bfframe", [])
+    frames = asyncio.run(reg.cloud_frames("kfr"))
+    assert frames[KF]["frame_name"] == "kframe" and frames[KF]["frame_folder"] == "kframe"
+    assert frames[NEW]["frame_folder"] is None
+
+
+def test_two_folders_with_one_serial_newest_wins(cloud):
+    _put_record(cloud, "a", KF, "kframe", [], last_seen="2026-12-01T00:00:00+00:00")
+    _put_record(cloud, "b", KF, "kframe", [], last_seen="2026-12-03T00:00:00+00:00")
+    _put_record(cloud, "c", KF, "kframe", [], last_seen="2026-11-01T00:00:00+00:00")
+    assert asyncio.run(reg.cloud_frames("kfr"))[KF]["frame_folder"] == "b"
+
+
+def test_bad_records_are_skipped(cloud):
+    """A folder named oddly, a record without a serial, a record deeper down: ignored."""
+    cloud.files["kfr:WanderWall/x/.frame.yaml"] = b"not: [valid"
+    cloud.files["kfr:WanderWall/y/.frame.yaml"] = yaml.safe_dump({"frame_name": "no serial"}).encode()
+    cloud.files["kfr:WanderWall/z/KFR_a/.frame.yaml"] = yaml.safe_dump({"serial": KF}).encode()
+    assert asyncio.run(reg.cloud_frames("kfr")) == {}
+
+
+def test_takeover_marks_the_other_frames_record(cloud):
+    _put_record(cloud, "kframe", KF, "kframe", [{"folder": "KFR_home", "name": "Home", "status": "active"}])
+    cloud.dirs.append("KFR_home")
+    _add(cloud, "trip")
+    assert asyncio.run(reg.take_over(KF))["albums_added"] == 1
+    assert yaml.safe_load(cloud.files["kfr:WanderWall/kframe/.frame.yaml"])["replaced_by"] == TK
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tkframe/.frame.yaml"
+
+
+def test_unlistable_frames_root_skips_the_push(cloud, monkeypatch):
+    async def fail(remote, include, max_depth):
+        return None
+    monkeypatch.setattr(reg, "rclone_find_files", fail)
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is False
+    assert not cloud.files
+
+
+def test_any_album_folder_name_is_the_frames(cloud):
+    """mnbframe: kfr_mnbframe and LVRK fail ^KFR_, so its record listed no albums before PL-216."""
+    cloud.manager._save_sources([
+        PhotoSource(id="kfr_mnbframe", name="mnbframe", local_path=str(cloud.tmp / "a"), rclone_remote="kfr:kfr_mnbframe"),
+        PhotoSource(id="LVRK", name="Lawson", local_path=str(cloud.tmp / "b"), rclone_remote="kfr:LVRK"),
+        PhotoSource(id="local", name="Local", local_path=str(cloud.tmp / "c"), rclone_remote=None),
+    ])
+    assert asyncio.run(reg.push()) is True
+    assert _cloud_doc(cloud, TK)["albums"] == [
+        {"folder": "kfr_mnbframe", "name": "mnbframe", "status": "active"},
+        {"folder": "LVRK", "name": "Lawson", "status": "active"},
+    ]
+
+
+def test_cloud_view_any_name_and_own_folder(cloud):
+    """Deleted LVRK comes back as this frame's; so does anything in its own folder.
+    Unlisted non-KFR folders at the top and other frames' folders are never offered."""
+    cloud.manager._save_sources([
+        PhotoSource(id="LVRK", name="Lawson", local_path=str(cloud.tmp / "b"), rclone_remote="kfr:LVRK"),
+    ])
+    cloud.dirs += ["LVRK", "Personal", "KFR_loose", "WanderWall"]
+    _remove(cloud, "LVRK")
+    assert asyncio.run(reg.push()) is True
+    cloud.subdirs["kfr:WanderWall/tkframe"] = ["KFR_inside"]
+    _put_record(cloud, "kframe", KF, "kframe", [{"folder": "WanderWall/kframe/KFR_home", "name": "Home",
+                                                 "status": "active"}])
+    cloud.subdirs["kfr:WanderWall/kframe"] = ["KFR_home", "KFR_unlisted"]
+    view = asyncio.run(reg.cloud_view())
+    assert [(e["folder"], e["name"]) for e in view["mine"]] == [
+        ("LVRK", "Lawson"), ("WanderWall/tkframe/KFR_inside", "inside")]
+    assert view["unclaimed"] == [{"folder": "KFR_loose"}]
+    assert [f["frame_name"] for f in view["frames"]] == ["kframe"]
+
+
+def test_cloud_view_after_takeover_offers_the_frames_nested_albums(cloud):
+    _put_record(cloud, "kframe", KF, "kframe", [{"folder": "WanderWall/kframe/KFR_home", "name": "Home",
+                                                 "status": "active"}])
+    cloud.subdirs["kfr:WanderWall/kframe"] = ["KFR_home", "KFR_unlisted"]
+    asyncio.run(reg.take_over(KF))
+    view = asyncio.run(reg.cloud_view())
+    assert [(e["folder"], e["name"]) for e in view["mine"]] == [("WanderWall/kframe/KFR_home", "Home")]
+
+
+def test_new_account_keeps_the_frames_folder(cloud):
+    """A record from the old list on the new account isn't merged, but its folder is reused (no second folder)."""
+    reg.LOCAL_PATH.write_text(yaml.safe_dump({
+        "serial": TK, "frame_name": "tkframe", "koofr_user": "me@example.com",
+        "albums": [{"folder": "KFR_tkf1", "name": "tkf1", "status": "deleted"}],
+    }))
+    _new_account(cloud)
+    _put_record(cloud, "tk_old", TK, "tkframe", [{"folder": "KFR_tkf1", "name": "tkf1", "status": "deleted"}],
+                koofr_user="me@example.com")
+    _add(cloud, "tester")
+    assert asyncio.run(reg.push()) is True
+    assert _record_key(cloud, TK) == "kfr:WanderWall/tk_old/.frame.yaml"
+    assert [k for k in cloud.files if k.endswith(".frame.yaml")] == ["kfr:WanderWall/tk_old/.frame.yaml"]
+    assert _statuses(_cloud_doc(cloud, TK)) == {"KFR_tester": "active"}

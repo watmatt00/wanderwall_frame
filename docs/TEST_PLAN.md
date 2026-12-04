@@ -592,7 +592,7 @@ _Removed: `AddDestinationView.swift` no longer exists. Albums are created on the
 ### 3.24 Album Registry, Frame Swap and Take Over (PL-147)
 
 - [ ] `~/.wanderwall/frame_albums.yaml` lists every album with status active/deleted
-- [ ] Its copy appears in Koofr `.picframe/frames/<pi-serial>.yaml` after a change
+- [ ] Its copy appears in Koofr `WanderWall/<frame folder>/.frame.yaml` after a change (PL-216; an old `.picframe/frames/<pi-serial>.yaml` is copied across and left in place)
 - [ ] Reinstall on the same Pi with a fresh card: after Koofr setup the list comes back from the cloud and deleted albums are recoverable
 - [ ] SD card moved to another Pi: dashboard asks once (moved/copied); "moved" keeps the albums and marks the old board replaced
 - [ ] New Pi + fresh card: Recover Albums → Other frames → Take over (name typed if seen in the last 24 h); the old frame's albums become recoverable

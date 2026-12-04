@@ -38,7 +38,7 @@ Pi frames are **pull-only** from GitHub. All dev/push happens on PC.
 | `~/picframe_data/config/configuration.yaml` | Pi3D display config (rotation interval, pic_dir, etc.) |
 | `~/.wanderwall/config.yaml` | Dashboard config (frame name, sync interval, current source) |
 | `~/.wanderwall/sources.yaml` | Photo source definitions |
-| `~/.wanderwall/frame_albums.yaml` | Albums this frame owns (active/deleted), mirrored to Koofr `.picframe/frames/<pi-serial>.yaml` — Recover Albums ownership (PL-147) |
+| `~/.wanderwall/frame_albums.yaml` | Albums this frame owns (active/deleted), mirrored to Koofr `WanderWall/<frame folder>/.frame.yaml` (PL-216; found by serial; 5.0.x frames' `.picframe/frames/<pi-serial>.yaml` is still read) — Recover Albums ownership (PL-147) |
 | `~/.wanderwall/logs/wanderwall.log` | Operations log |
 | `~/venv_picframe` | Display engine (upstream picframe). A real folder on frames not yet converted; after `scripts/setup/update_engine.sh` runs, a symlink to `~/venv_picframe-<version>` built from the pin `scripts/setup/picframe-requirements.txt` (one previous version kept for rollback) |
 | `~/.wanderwall/engine.yaml` | Engine update result for the Updates card; `upgrade: hold` (set by `install.sh --from-v4`) keeps the engine until Upgrade is pressed |

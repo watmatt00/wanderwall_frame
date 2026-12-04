@@ -394,7 +394,7 @@ async def rclone_list_dirs(remote: str) -> list[str] | None:
     List the folders directly under a remote (e.g. "koofr:").
 
     Returns:
-        Folder names, or None if the listing failed
+        Folder names ([] if the folder doesn't exist), or None if the listing failed
     """
     if not _validate_remote(remote):
         raise ValueError(f"Invalid remote: {remote}")
@@ -406,6 +406,8 @@ async def rclone_list_dirs(remote: str) -> list[str] | None:
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await proc.communicate()
+        if proc.returncode == 3:  # rclone: directory not found (e.g. no WanderWall/ yet)
+            return []
         if proc.returncode != 0:
             logger.error(f"rclone lsjson {remote} failed: {stderr.decode().strip()}")
             return None
@@ -442,6 +444,39 @@ async def rclone_list_files(remote: str) -> list[str] | None:
         return [entry["Name"] for entry in json.loads(stdout.decode() or "[]") if not entry.get("IsDir")]
     except Exception as e:
         logger.error(f"Failed to list remote files: {e}")
+        return None
+
+
+async def rclone_find_files(remote: str, include: str, max_depth: int) -> list[str] | None:
+    """
+    Files below a remote folder matching an rclone filter, as paths relative to it.
+
+    E.g. ("koofr:WanderWall", "/*/.frame.yaml", 2) → ["kframe/.frame.yaml", …].
+    `include` is a pattern from our own code, never user input.
+
+    Returns:
+        Paths ([] if the folder doesn't exist), or None if the listing failed
+    """
+    if not _validate_remote(remote):
+        raise ValueError(f"Invalid remote: {remote}")
+    if include.startswith("-") or not 1 <= max_depth <= 5:
+        raise ValueError(f"Invalid filter: {include} depth {max_depth}")
+    cmd = ["rclone", "lsjson", remote, "-R", "--max-depth", str(max_depth), "--files-only", "--include", include]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+        if proc.returncode == 3:  # rclone: directory not found
+            return []
+        if proc.returncode != 0:
+            logger.error(f"rclone lsjson {remote} failed: {stderr.decode().strip()[:200]}")
+            return None
+        return [e["Path"] for e in json.loads(stdout.decode() or "[]") if not e.get("IsDir") and e.get("Path")]
+    except Exception as e:
+        logger.error(f"Failed to find remote files: {e}")
         return None
 
 

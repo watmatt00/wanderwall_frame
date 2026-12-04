@@ -430,7 +430,7 @@ Other data in `~/.wanderwall/`:
 | `devices.json` | Paired phones |
 | `invites.json` | Contributor invites |
 | `jwt_secret` | Token signing key (mode 600) |
-| `frame_albums.yaml` | This frame's album registry: every album it has had (active/deleted), mirrored to Koofr `.picframe/frames/<pi-serial>.yaml` for Recover Albums (PL-147) |
+| `frame_albums.yaml` | This frame's album registry: every album it has had (active/deleted), mirrored to Koofr `WanderWall/<frame folder>/.frame.yaml` for Recover Albums (PL-147, PL-216; 5.0.x `.picframe/frames/<pi-serial>.yaml` still read) |
 | `thumbs/` | Thumbnail cache |
 | `logs/` | `wanderwall.log`, `security.log` |
 

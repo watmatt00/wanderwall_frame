@@ -189,7 +189,7 @@ Restored photos are copied to the album's cloud folder first and then added on t
 
 ### Which albums are this frame's
 
-Each frame keeps a list of every album it has had (active or deleted) in `~/.wanderwall/frame_albums.yaml`, with a copy in Koofr at `.picframe/frames/<pi-serial>.yaml`. The Pi's board serial (`/proc/cpuinfo`) identifies the frame, so the list survives reflashing. Each frame writes only its own file; entries are marked deleted, never removed. `last_seen` is refreshed after a sync about once a day.
+Each frame keeps a list of every album it has had (active or deleted) in `~/.wanderwall/frame_albums.yaml`, with a copy in Koofr at `WanderWall/<frame folder>/.frame.yaml` (since 5.1, PL-216; the folder is named after the frame and found again by serial). Frames on 5.0.x wrote `.picframe/frames/<pi-serial>.yaml`: it is still read and copied across on the first push. Albums count as the frame's whatever their folder is called (`LVRK` counts as much as `KFR_trip`). The Pi's board serial (`/proc/cpuinfo`) identifies the frame, so the list survives reflashing. Each frame writes only its own file; entries are marked deleted, never removed. `last_seen` is refreshed after a sync about once a day.
 
 - **Reinstall (same Pi, fresh SD card):** once Koofr is set up again, the frame reads its list back and every old album appears in Recover Albums.
 - **SD card moved to a new Pi:** the dashboard asks once whether the card was **moved** (keep every album; the old board's file is marked `replaced_by` the new one) or **copied** to start a second frame (it keeps only the albums on the card).
