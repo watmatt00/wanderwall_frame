@@ -23,8 +23,9 @@ logger = logging.getLogger(__name__)
 # Path to the git repo on the Pi
 REPO_PATH = Path.home() / "wanderwall_frame"
 
-# Base version prefix
-BASE_VERSION = "5.0"
+# Base version prefix: the version shown is <BASE_VERSION>.<commit count>.
+# 5.1: one WanderWall/<frame>/ folder per frame on Koofr (PL-212); tags are v5.1.<count>
+BASE_VERSION = "5.1"
 
 
 async def _get_commit_count(repo_path: Path, ref: str = "HEAD") -> Optional[int]:

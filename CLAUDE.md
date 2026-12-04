@@ -60,7 +60,7 @@ Pi frames are **pull-only** from GitHub. All dev/push happens on PC.
 ### Branch Policy
 - `dev` — all active development. The `dev` test frame (tkframe) tracks this.
 - `main` — production. kframe, mnbframe and bfframe track this. **Only receives tagged merges from `dev`.**
-- Tag format: `v4.0.X` where X matches the commit count shown in the dashboard (e.g. `v4.0.52`).
+- Tag format: `v5.1.X` where X matches the commit count shown in the dashboard (e.g. `v5.1.374`). 5.0 frames showed `5.0.X`, v4 `v4.0.X`.
 - The dashboard Updates card shows each frame's active branch (DEV/MAIN badge).
 
 ### Dev Branch (daily work → the `dev` test frame)
@@ -71,7 +71,7 @@ Pi frames are **pull-only** from GitHub. All dev/push happens on PC.
 5. Test dashboard: `http://192.168.102.210:8000`
 
 ### Promoting dev → main (kframe, mnbframe, bfframe)
-1. Tag the commit: `git tag v4.0.X && git push origin v4.0.X`
+1. Tag the commit: `git tag v5.1.X && git push origin v5.1.X`
 2. Merge to main: `git checkout main && git merge dev && git push origin main`
 3. Prod frames pull on next scheduled check, or manually:
    - kframe: `ssh pi@192.168.102.200 "cd ~/wanderwall_frame && git pull"`

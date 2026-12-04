@@ -58,7 +58,13 @@ Tokens last 90 days. The dashboard routes have no JWT; they're protected by netw
 `{"status": "ok"}`
 
 ### GET /version
-`{"version": "5.0.0", "api": "wanderwall"}`
+`{"version": "5.1.0", "api": "wanderwall"}`
+
+**5.1 (PL-212, Koofr folder layout).** No endpoint, field or type changed from 5.0; the version strings did:
+`/version` says `5.1.0`, and `local_version` / `remote_version` (`/api/v1/updates/*`, dashboard Updates card) are
+`5.1.<commit count>` (were `5.0.<count>`). They're display strings: nothing should parse them. What 5.1 changes for
+an app: `remote_path` in `/api/v1/folders` can be `/WanderWall/<frame>/<album>` (new albums, moved albums), and
+changes when the frame is renamed or its albums are moved; read it fresh before an upload (PL-224).
 
 ### POST /api/v1/pair
 
