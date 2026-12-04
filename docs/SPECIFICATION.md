@@ -95,7 +95,7 @@ The dashboard is one page (`GET /`, `src/dashboard/templates/dashboard.html` + `
 |---------|----------|-------------|
 | **Album List** | `GET /api/sources` | Name, cloud folder, cloud and frame counts, status; technical columns (ID, local path, actions) behind a toggle |
 | **Show on Frame** | `POST /api/frame-live` | "Activate": show the album and sync it |
-| **Add Album** | `POST /api/sources/create` | Display Name only; the album id, local folder and cloud folder (`KFR_<id>`, or `_2`… if taken, PL-165) come from it |
+| **Add Album** | `POST /api/sources/create` | Display Name only; the album id, local folder and cloud folder (`WanderWall/<frame>/KFR_<id>`, or `_2`… if taken, PL-165/PL-215) come from it |
 | **Delete** | `POST /api/sources/delete` | Deletes the album **and its photos on the frame**; the cloud folder and backups are kept (PL-147). Hidden for the album that's showing |
 
 #### Tools tab
