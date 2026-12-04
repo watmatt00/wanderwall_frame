@@ -58,7 +58,7 @@ from src.utils.rclone import count_local_files, rclone_list_remotes, rclone_try_
 from src.services import photo_tools_service as photo_tools
 from src.services import backup_service
 from src.services.party_service import enable_party, disable_party
-from src.services import album_service, demo_reset_service, demo_service, frame_folder_service, frame_registry, power_service, recovery_service
+from src.services import album_service, demo_reset_service, demo_service, frame_folder_service, frame_registry, layout_move_service, power_service, recovery_service
 
 logger = logging.getLogger(__name__)
 
@@ -1925,6 +1925,40 @@ async def undo_takeover():
     try:
         return {"ok": True, **await frame_registry.undo_takeover()}
     except frame_registry.RegistryError as e:
+        return {"ok": False, "error": e.message}
+
+
+@router.get("/api/albums/layout-move")
+async def layout_move_status():
+    """Move albums to new layout (PL-218): what would move, and the last move's progress. LAN-only, no JWT."""
+    return {"ok": True, **await layout_move_service.preview()}
+
+
+@router.post("/api/albums/layout-move/start")
+async def layout_move_start():
+    """Start moving the frame's top-level albums into WanderWall/<frame>/ (runs in the background). LAN-only, no JWT."""
+    try:
+        await layout_move_service.begin()
+        return {"ok": True}
+    except layout_move_service.LayoutMoveError as e:
+        return {"ok": False, "error": e.message}
+
+
+@router.post("/api/albums/layout-move/confirm")
+async def layout_move_confirm():
+    """Keep the moved albums; cancels the automatic rollback. LAN-only, no JWT."""
+    try:
+        return {"ok": True, "journal": await layout_move_service.confirm()}
+    except layout_move_service.LayoutMoveError as e:
+        return {"ok": False, "error": e.message}
+
+
+@router.post("/api/albums/layout-move/undo")
+async def layout_move_undo():
+    """Move the albums back now. LAN-only, no JWT."""
+    try:
+        return {"ok": True, "journal": await layout_move_service.undo()}
+    except layout_move_service.LayoutMoveError as e:
         return {"ok": False, "error": e.message}
 
 

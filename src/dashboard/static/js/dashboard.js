@@ -50,6 +50,7 @@ function switchTab(tabId) {
         } else {
             loadSources();
         }
+        if (layoutMove) layoutMove.refresh();
     }
 
     // Tools tab: reload the album picker on every open (albums may have changed since)
@@ -3875,4 +3876,119 @@ function uploadRecoverArchive() {
     header.style.cursor = 'pointer';
     const btn = document.getElementById('btn-recover-upload');
     if (btn) btn.addEventListener('click', uploadRecoverArchive);
+})();
+
+
+/** Move albums to new layout (PL-218): Albums tab card; polls while a move runs or waits for Confirm. */
+var layoutMove = (function () {
+    const card = document.getElementById('layout-move-card');
+    if (!card) return { refresh() {} };
+    const tbody = document.getElementById('layout-move-tbody');
+    const statusEl = document.getElementById('layout-move-status');
+    const folderEl = document.getElementById('layout-move-folder');
+    const startBtn = document.getElementById('btn-layout-move-start');
+    const confirmBtn = document.getElementById('btn-layout-move-confirm');
+    const undoBtn = document.getElementById('btn-layout-move-undo');
+    const STATUS = {
+        pending: 'Waiting', moving: 'Moving…', moved: '✅ Moved', failed: '❌ Failed',
+        not_moved: 'Not moved', undone: '↩ Moved back',
+    };
+    let timer = null;
+
+    function showStatus(msg, type) {
+        statusEl.textContent = msg;
+        statusEl.className = 'status-message ' + type;
+        statusEl.style.display = msg ? 'block' : 'none';
+    }
+
+    function clock(iso) {
+        return iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    }
+
+    function rows(albums, withStatus) {
+        tbody.innerHTML = albums.map(a => `<tr>
+            <td>${escapeHtml((a.names || []).join(', '))}</td>
+            <td>${escapeHtml(a.from)}</td>
+            <td>${escapeHtml(a.to)}</td>
+            <td>${withStatus ? escapeHtml(STATUS[a.status] || a.status) + (a.error ? ' <span style="color:#f87171">(' + escapeHtml(a.error) + ')</span>' : '') : ''}</td>
+        </tr>`).join('');
+    }
+
+    function render(data) {
+        const j = data.journal;
+        const open = j && ['running', 'waiting', 'rolling_back'].includes(j.state);
+        [startBtn, confirmBtn, undoBtn].forEach(b => { b.style.display = 'none'; b.disabled = false; });
+        folderEl.textContent = data.frame_folder ? `WanderWall/${data.frame_folder}/` : 'WanderWall/<frame>/';
+        if (open) {
+            card.style.display = '';
+            rows(j.albums, true);
+            if (j.state === 'running') showStatus('Moving albums… syncing is paused until it finishes.', 'info');
+            if (j.state === 'rolling_back') showStatus('Moving albums back…', 'info');
+            if (j.state === 'waiting') {
+                showStatus((j.error ? 'Stopped: ' + j.error + ' ' : 'Done. ') +
+                    `Check the frame and the app, then press Confirm. Not confirmed by ${clock(j.deadline)}: every moved album moves back by itself.`,
+                    j.error ? 'error' : 'success');
+                confirmBtn.style.display = '';
+                undoBtn.style.display = '';
+            }
+            schedule();
+            return;
+        }
+        if (data.available && data.albums.length) {
+            card.style.display = '';
+            rows(data.albums, false);
+            showStatus(j && j.state === 'rolled_back'
+                ? `Last move was undone (${j.rollback_reason}) at ${clock(j.rolled_back)}.` : '', 'info');
+            startBtn.style.display = '';
+            return;
+        }
+        if (j && (j.state === 'failed' || (j.state === 'confirmed' && Date.now() - new Date(j.confirmed) < 86400000))) {
+            card.style.display = '';
+            rows(j.albums, true);
+            showStatus(j.state === 'failed' ? 'Moving back failed: ' + j.error : `Move confirmed at ${clock(j.confirmed)}.`,
+                j.state === 'failed' ? 'error' : 'success');
+            return;
+        }
+        card.style.display = 'none';
+    }
+
+    function schedule() {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 3000);
+    }
+
+    async function refresh() {
+        try {
+            const resp = await fetch('/api/albums/layout-move');
+            render(await resp.json());
+        } catch (err) {
+            schedule();
+        }
+    }
+
+    async function post(url, busy) {
+        [startBtn, confirmBtn, undoBtn].forEach(b => { b.disabled = true; });
+        showStatus(busy, 'info');
+        try {
+            const resp = await fetch(url, { method: 'POST' });
+            const data = await resp.json();
+            if (!data.ok) showStatus('Error: ' + (data.error || 'Unknown failure'), 'error');
+        } catch (err) {
+            showStatus('Network error. Please try again.', 'error');
+        }
+        await refresh();
+        loadSources();
+    }
+
+    startBtn.addEventListener('click', () => {
+        if (!confirm('Move these albums into this frame\'s cloud folder? Syncing pauses while they move.')) return;
+        post('/api/albums/layout-move/start', 'Starting…');
+    });
+    confirmBtn.addEventListener('click', () => post('/api/albums/layout-move/confirm', 'Confirming…'));
+    undoBtn.addEventListener('click', () => {
+        if (!confirm('Move every album back to where it was?')) return;
+        post('/api/albums/layout-move/undo', 'Moving albums back…');
+    });
+
+    return { refresh };
 })();

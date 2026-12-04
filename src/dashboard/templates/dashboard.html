@@ -239,6 +239,29 @@
                 </div>
             </section>
 
+            <!-- Move albums to new layout (PL-218) -->
+            <section class="card" id="layout-move-card" style="margin-top: 1.5rem; display: none;">
+                <div class="card-header">
+                    <div>
+                        <div class="card-title">📁 Move albums to new layout</div>
+                        <div class="card-subtitle">Put this frame's albums in its own cloud folder, <span id="layout-move-folder"></span></div>
+                    </div>
+                </div>
+                <div style="padding: 0 1.5rem 1.5rem;">
+                    <div class="form-hint" id="layout-move-hint">Koofr moves each folder on its side: nothing is uploaded or downloaded again, photos on the frame aren't touched and the album showing keeps showing. Upload links in the app keep working. After the move you have 10 minutes to check the frame and press Confirm; without it every album moves back by itself.</div>
+                    <div id="layout-move-status" class="status-message" style="display: none; margin-top: 1rem;"></div>
+                    <table class="sources-table" id="layout-move-table" style="margin-top: 1rem;">
+                        <thead><tr><th>Album</th><th>Cloud folder now</th><th>Moves to</th><th>Status</th></tr></thead>
+                        <tbody id="layout-move-tbody"></tbody>
+                    </table>
+                    <div class="button-row" style="margin-top: 1rem;">
+                        <button class="btn btn-primary" id="btn-layout-move-start" style="display: none;">Move albums</button>
+                        <button class="btn btn-primary" id="btn-layout-move-confirm" style="display: none;">Confirm: keep the move</button>
+                        <button class="btn" id="btn-layout-move-undo" style="display: none;">Undo now</button>
+                    </div>
+                </div>
+            </section>
+
             <!-- Add New Photo Source Section -->
             <section class="card" style="margin-top: 1.5rem;">
                 <div class="card-header">

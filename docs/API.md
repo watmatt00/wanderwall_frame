@@ -326,6 +326,10 @@ Every restore goes staging → the album's cloud folder → the album, so the ne
 | `/api/albums/frame-swap` | POST | `{moved}`: answer "this SD card was last used on another Pi". `true` = moved (keep every album, mark the old board replaced); `false` = copied (new frame, keeps only the albums on the card) |
 | `/api/albums/take-over` | POST | `{serial, confirm_name}`: take over another frame's albums. `confirm_name` must match its name if it checked in within 24 hours |
 | `/api/albums/undo-takeover` | POST | Clear another Pi's takeover of this frame |
+| `/api/albums/layout-move` | GET | Move albums to new layout (PL-218): `available`, `reason`, `frame_folder`, `albums` [{names, from, to}] that would move, `journal` (last move: `state` running/waiting/confirmed/rolled_back/failed, `deadline`, per-album `status`) |
+| `/api/albums/layout-move/start` | POST | Start the move in the background (poll the GET). Albums at the top of the account move into `WanderWall/<frame>/KFR_<name>`; stops at the first failure |
+| `/api/albums/layout-move/confirm` | POST | Keep the move. Without it, everything moves back 10 minutes after the move (also after a restart) |
+| `/api/albums/layout-move/undo` | POST | Move everything back now |
 | `/api/albums/restore-backup` | POST | `{filename, target_id \| new_name}`: restore an album backup into an album, or a new one. A whole-frame backup restores **every** album and ignores `target_id`/`new_name` (below) |
 | `/api/albums/upload-archive` | POST | Raw body = .zip or .tar.gz (up to 16 GB, and it must fit with 1 GB left free), query `target_id` or `new_name`: add its photos/videos to an album. A whole-frame backup restores every album and ignores the query |
 

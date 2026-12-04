@@ -29,7 +29,7 @@ from src.services.recovery_service import MAX_UPLOAD_BYTES as RECOVERY_MAX_UPLOA
 
 # Update service
 from src.services.update_service import start_update_scheduler
-from src.services import demo_service, frame_folder_service, frame_registry
+from src.services import demo_service, frame_folder_service, frame_registry, layout_move_service
 from src.services.systemd_service import reconcile_sleep_timers
 from src.services.source_manager import source_manager
 from src.config.settings import get_settings
@@ -43,6 +43,7 @@ async def lifespan(app: FastAPI):
     source_manager.expand_saved_paths()  # before the registry follows album saves (PL-211)
     frame_registry.start()
     frame_folder_service.start()  # a frame folder rename cut short (PL-217)
+    layout_move_service.start_background()  # an album layout move cut short or unconfirmed (PL-218)
     display = get_settings().display
     asyncio.create_task(
         reconcile_sleep_timers(display.sleep_enabled, display.sleep_time, display.wake_time)

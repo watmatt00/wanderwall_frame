@@ -37,8 +37,8 @@ _lock: Optional[asyncio.Lock] = None
 _tasks: set[asyncio.Task] = set()
 
 
-def _get_lock() -> asyncio.Lock:
-    """One rename at a time (created on the running loop)."""
+def get_lock() -> asyncio.Lock:
+    """One cloud folder move at a time: frame folder rename or album layout move (created on the running loop)."""
     global _lock
     if _lock is None:
         _lock = asyncio.Lock()
@@ -62,7 +62,7 @@ def start() -> None:
 async def _finish_logged() -> None:
     """finish_interrupted, never raising into the event loop."""
     try:
-        async with _get_lock():
+        async with get_lock():
             await finish_interrupted()
     except Exception as e:
         logger.error(f"Couldn't settle an interrupted frame folder rename: {e}")
@@ -103,7 +103,7 @@ async def rename_to_frame_name() -> dict[str, Any]:
         moved (bool), folder (the folder's name now, if known), from/to when moved,
         reason when it didn't move and should have
     """
-    async with _get_lock():
+    async with get_lock():
         name = get_settings().frame.name
         remote = await frame_registry._koofr_remote()
         if not remote:
@@ -118,6 +118,11 @@ async def rename_to_frame_name() -> dict[str, Any]:
             await frame_registry.push()
             return {"moved": False, "folder": frame_registry.local_doc()["frame_folder"]}
         new = cloud_layout.frame_folder_name(name)
+        from src.services import layout_move_service  # imports this module
+        if new.lower() != old.lower() and layout_move_service.is_open():
+            await frame_registry.push()
+            return {"moved": False, "folder": old,
+                    "reason": "Albums are being moved to the new layout; rename the frame again after Confirm."}
         if new.lower() == old.lower():
             await frame_registry.push()
             return {"moved": False, "folder": old}
