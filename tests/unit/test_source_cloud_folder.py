@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.services import source_manager as sm
-from src.services.source_manager import SourceManager, free_cloud_folder
+from src.services.source_manager import PhotoSource, SourceManager, free_cloud_folder
 
 
 @pytest.fixture
@@ -75,3 +75,76 @@ def test_free_cloud_folder_counts_up():
     assert free_cloud_folder("a", taken) == "KFR_a_3"
     assert free_cloud_folder("a", taken) == "KFR_a_4"
     assert free_cloud_folder("b c!", set()) == "KFR_b_c_"
+
+
+# --- New albums in the frame's folder (PL-215) -------------------------------------------
+
+@pytest.fixture
+def framed(cloud, monkeypatch):
+    """The frame's folder on this account is WanderWall/kframe; rclone lists it from state.inside."""
+    cloud.state.inside = ["KFR_old"]   # None = the frame folder can't be listed; "missing" = not there yet
+    cloud.state.listed = []
+    monkeypatch.setattr(sm, "_frame_folder_lookup", lambda remote: "kframe")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:2] == ["rclone", "lsjson"]:
+            cloud.state.listed.append(cmd[2])
+            if cmd[2] == "koofr:WanderWall/kframe":
+                if cloud.state.inside == "missing":
+                    return subprocess.CompletedProcess(cmd, 3, "", "directory not found")
+                if cloud.state.inside is None:
+                    return subprocess.CompletedProcess(cmd, 1, "", "network down")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(
+                    [{"Name": d, "IsDir": True} for d in cloud.state.inside]), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(
+                [{"Name": d, "IsDir": True} for d in cloud.state.dirs]), "")
+        if cmd[:2] == ["rclone", "mkdir"]:
+            cloud.state.mkdirs.append(cmd[2])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(f"unexpected command {cmd}")
+
+    monkeypatch.setattr(sm.subprocess, "run", fake_run)
+    return cloud
+
+
+def test_new_album_goes_in_the_frames_folder(framed):
+    src = framed.manager.create_source("Beach")
+    assert src.rclone_remote == "koofr:WanderWall/kframe/KFR_beach"
+    assert framed.state.mkdirs == ["koofr:WanderWall/kframe/KFR_beach"]
+    assert framed.state.listed == ["koofr:WanderWall/kframe"]  # the top of the account isn't consulted
+
+
+def test_only_the_frames_folder_and_own_old_albums_block_a_name(framed):
+    """KFR_trip at the top is another frame's (not ours): no clash in our folder. KFR_old inside: _2."""
+    framed.state.dirs = ["KFR_trip"]
+    assert framed.manager.create_source("Trip").rclone_remote == "koofr:WanderWall/kframe/KFR_trip"
+    assert framed.manager.create_source("Old").rclone_remote == "koofr:WanderWall/kframe/KFR_old_2"
+
+
+def test_own_album_still_at_the_top_blocks_its_name(framed):
+    """This frame's KFR_home is still at the top; it moves into the frame's folder later (PL-218), so no clash then."""
+    framed.manager._save_sources([PhotoSource(id="home", name="Home", local_path="/tmp/home",
+                                              rclone_remote="koofr:KFR_home")])
+    assert framed.manager.create_source("Home").rclone_remote == "koofr:WanderWall/kframe/KFR_home_2"
+
+
+def test_frames_folder_not_there_yet(framed):
+    framed.state.inside = "missing"
+    assert framed.manager.create_source("Beach").rclone_remote == "koofr:WanderWall/kframe/KFR_beach"
+
+
+def test_frames_folder_unlistable_sets_up_no_folder(framed):
+    framed.state.inside = None
+    src = framed.manager.create_source("Beach")
+    assert src.rclone_remote is None and framed.state.mkdirs == []
+
+
+def test_unknown_frame_folder_uses_the_top(framed, monkeypatch):
+    """Before the frame's first push on this account (or if the lookup fails): the top, as in 5.0.x."""
+    monkeypatch.setattr(sm, "_frame_folder_lookup", lambda remote: None)
+    assert framed.manager.create_source("Beach").rclone_remote == "koofr:KFR_beach"
+
+    def broken(remote):
+        raise RuntimeError("registry unreadable")
+    monkeypatch.setattr(sm, "_frame_folder_lookup", broken)
+    assert framed.manager.create_source("Sea").rclone_remote == "koofr:KFR_sea"

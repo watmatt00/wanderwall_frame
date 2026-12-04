@@ -37,6 +37,7 @@ from src.utils.rclone import (
     VIDEO_EXTENSIONS,
     rclone_copy_dir,
     rclone_count,
+    rclone_move_dir,
 )
 
 logger = logging.getLogger(__name__)
@@ -358,23 +359,98 @@ def frame_manifest_or_error(archive: Path) -> Optional[dict[str, Any]]:
         raise RecoveryError(400, str(e))
 
 
+async def _into_frame_folder(view: dict[str, Any], folder: str) -> str:
+    """
+    Move a recovered album's folder into this frame's folder first (PL-215).
+
+    A folder at the top of the account (5.0.x) or in another frame's folder
+    (after a takeover) moves to WanderWall/<this frame>/<same name>, `_2`… if
+    that's taken (by a folder there, or by one of this frame's albums still at
+    the top). Koofr moves it on its side; nothing is re-uploaded and upload
+    links follow. When the frame has no folder on this account yet, the folder
+    stays where it is.
+
+    Returns:
+        The album's folder path to use
+
+    Raises:
+        RecoveryError: the frame's folder couldn't be listed, or the move failed (nothing moved)
+    """
+    own = view.get("frame_folder")
+    if not own or folder.startswith(cloud_layout.frame_path(own) + "/"):
+        return folder
+    remote = view["remote"]
+    taken = await frame_registry.rclone_list_dirs(cloud_layout.frame_dir(remote, own))
+    if taken is None:
+        raise RecoveryError(502, "Couldn't list this frame's cloud folder.")
+    names = set(taken)
+    for source in sources.source_manager.list_sources():
+        cp = cloud_layout.parse_remote(source.rclone_remote)
+        if cp is not None and cp.top_level:
+            names.add(cp.path)
+    target = cloud_layout.frame_album_path(own, cloud_layout.free_name(folder.rsplit("/", 1)[-1], names))
+    result = await rclone_move_dir(cloud_layout.album_remote(remote, folder), cloud_layout.album_remote(remote, target))
+    if not result.success:
+        raise RecoveryError(502, f"Couldn't move {folder} into this frame's cloud folder: {result.error}")
+    frame_registry.note_moved(folder, target)
+    logger.info(f"Moved cloud folder {folder} to {target} (Recover, PL-215)")
+    return target
+
+
+async def _move_back(view: dict[str, Any], moved: str, original: str) -> None:
+    """Undo _into_frame_folder after the album couldn't be added (logged, never raised)."""
+    if moved == original:
+        return
+    remote = view["remote"]
+    result = await rclone_move_dir(cloud_layout.album_remote(remote, moved), cloud_layout.album_remote(remote, original))
+    if result.success:
+        frame_registry.note_moved(moved, original)
+        logger.info(f"Moved cloud folder {moved} back to {original}")
+    else:
+        logger.error(f"Couldn't move cloud folder {moved} back to {original}: {result.error}")
+
+
+async def _add_recovered(view: dict[str, Any], folder: str, name: str) -> PhotoSource:
+    """Move the folder into this frame's folder if needed, then add the album on it (moved back on failure)."""
+    target = await _into_frame_folder(view, folder)
+    try:
+        return await asyncio.to_thread(
+            sources.source_manager.create_source, name, cloud_layout.album_remote(view["remote"], target))
+    except Exception:
+        await _move_back(view, target, folder)
+        raise
+
+
+def _manifest_folder_matches(manifest_folder: str, path: Optional[str], own: Optional[str]) -> bool:
+    """A backup's cloud folder is this album's: same path, or it was at the top and is now in the frame's folder."""
+    if not path:
+        return False
+    if path == manifest_folder:
+        return True
+    return bool(own) and "/" not in manifest_folder and path == cloud_layout.frame_album_path(own, manifest_folder)
+
+
 async def _frame_targets(albums: list[dict[str, Any]]) -> list[tuple[dict[str, Any], PhotoSource, str]]:
     """
     The album on this frame each manifest album restores into, created if needed.
 
     - an album on this frame with the same id, cloud folder or name → merge into it
-    - this frame's deleted album on the same cloud folder → re-add it on that folder
-    - otherwise a new album on a cloud folder nobody uses (never another frame's)
+      (a backup from before PL-218's move names KFR_x; the album is now in WanderWall/<frame>/KFR_x)
+    - this frame's deleted album on the same cloud folder → re-add it on that folder,
+      moved into this frame's folder first (PL-215)
+    - otherwise a new album on a new cloud folder (new_album_remote: never another frame's)
 
     Returns:
         [(manifest album, target album, "merged" | "recovered" | "created")]
     """
     current = sources.source_manager.list_sources()
+    own = frame_registry.local_doc()["frame_folder"]  # only to match folders that moved in
 
     def existing(album: dict[str, Any]) -> Optional[PhotoSource]:
         for match in (
             lambda s: s.id == album["id"],
-            lambda s: album["cloud_folder"] and frame_registry._folder_of(s.rclone_remote) == album["cloud_folder"],
+            lambda s: album["cloud_folder"] and _manifest_folder_matches(
+                album["cloud_folder"], frame_registry._folder_of(s.rclone_remote), own),
             lambda s: s.name.strip().lower() == album["name"].lower(),
         ):
             found = next((s for s in current if match(s)), None)
@@ -383,16 +459,12 @@ async def _frame_targets(albums: list[dict[str, Any]]) -> list[tuple[dict[str, A
         return None
 
     missing = [a for a in albums if existing(a) is None]
-    remote, mine, taken = None, set(), set()
+    remote, view, mine = None, None, set()
     if missing:
         remote = await frame_registry._koofr_remote()
         if remote:
             view = await _cloud_view()
-            dirs = await frame_registry.rclone_list_dirs(cloud_layout.account_root(remote))
-            if dirs is None:
-                raise RecoveryError(502, "Couldn't list the cloud storage folders.")
             mine = {e["folder"] for e in view["mine"]}
-            taken = set(dirs)
 
     targets = []
     for album in albums:
@@ -400,15 +472,17 @@ async def _frame_targets(albums: list[dict[str, Any]]) -> list[tuple[dict[str, A
         if found:
             targets.append((album, found, "merged"))
             continue
-        if remote and album["cloud_folder"] in mine:
-            mine.discard(album["cloud_folder"])
-            source = await asyncio.to_thread(
-                sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, album['cloud_folder']))
-            targets.append((album, source, "recovered"))
+        folder = next((f for f in mine if album["cloud_folder"]
+                       and _manifest_folder_matches(album["cloud_folder"], f, view["frame_folder"])), None)
+        if view is not None and folder:
+            mine.discard(folder)
+            targets.append((album, await _add_recovered(view, folder, album["name"]), "recovered"))
             continue
         if remote:
-            folder = sources.free_cloud_folder(album["id"], taken)
-            source = await asyncio.to_thread(sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, folder))
+            new_remote = await asyncio.to_thread(sources.source_manager.new_album_remote, album["id"])
+            if not new_remote:
+                raise RecoveryError(502, f"Couldn't set up a cloud folder for {album['name']}.")
+            source = await asyncio.to_thread(sources.source_manager.create_source, album["name"], new_remote)
         else:
             source = await asyncio.to_thread(sources.source_manager.create_source, album["name"])
         targets.append((album, source, "created"))
@@ -521,6 +595,8 @@ async def recover_from_cloud(folder: str, name: str, allow_unclaimed: bool = Fal
     """
     Re-add a deleted album pointed at its cloud folder, then start syncing it.
 
+    A folder outside this frame's own folder is moved into it first (PL-215).
+
     Offered: this frame's own deleted albums; folders no frame claims when the
     account is this frame's alone, or with `allow_unclaimed` (the user accepted
     the shared-account warning). Never a folder another frame claims.
@@ -542,8 +618,8 @@ async def recover_from_cloud(folder: str, name: str, allow_unclaimed: bool = Fal
                  "or it's in use or no longer in the cloud."
         )
 
-    rclone_remote = cloud_layout.album_remote(view['remote'], folder)
-    source = await asyncio.to_thread(sources.source_manager.create_source, name, rclone_remote)
+    source = await _add_recovered(view, folder, name)
+    rclone_remote = source.rclone_remote
     logger.info(f"Recovered album '{source.id}' from cloud folder {rclone_remote}")
     if sync_service._is_syncing:
         return {

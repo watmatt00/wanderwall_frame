@@ -575,3 +575,30 @@ def test_new_account_keeps_the_frames_folder(cloud):
     assert _record_key(cloud, TK) == "kfr:WanderWall/tk_old/.frame.yaml"
     assert [k for k in cloud.files if k.endswith(".frame.yaml")] == ["kfr:WanderWall/tk_old/.frame.yaml"]
     assert _statuses(_cloud_doc(cloud, TK)) == {"KFR_tester": "active"}
+
+
+# --- Folder for new albums (PL-215) --------------------------------------------------------
+
+def test_frame_folder_for_new_albums_only_for_this_login(cloud, monkeypatch):
+    monkeypatch.setattr(reg, "_koofr_user_sync", lambda remote: cloud.user)
+    assert reg.frame_folder_for_new_albums("kfr") is None  # never pushed: not known yet
+    _add(cloud, "trip")
+    assert asyncio.run(reg.push()) is True
+    assert reg.frame_folder_for_new_albums("kfr") == "tkframe"
+    cloud.user = "other@example.com"  # Save & Verify with a new login, before the next push
+    assert reg.frame_folder_for_new_albums("kfr") is None
+    cloud.user = "me@example.com"
+    with reg._lock():
+        doc = reg._load_or_init()
+        doc["pending_swap"] = NEW
+        reg._write_local(doc)
+    assert reg.frame_folder_for_new_albums("kfr") is None
+
+
+def test_note_moved_keeps_one_entry(cloud):
+    _add(cloud, "trip")
+    _remove(cloud, "trip")
+    reg.note_moved("KFR_trip", "WanderWall/tkframe/KFR_trip")
+    assert _statuses(reg.local_doc()) == {"WanderWall/tkframe/KFR_trip": "deleted"}
+    reg.note_moved("WanderWall/tkframe/KFR_trip", "../etc")  # invalid: ignored
+    assert _statuses(reg.local_doc()) == {"WanderWall/tkframe/KFR_trip": "deleted"}

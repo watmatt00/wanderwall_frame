@@ -389,6 +389,24 @@ async def rclone_purge(remote_folder: str) -> RcloneResult:
     return result
 
 
+async def rclone_move_dir(src: str, dest: str) -> RcloneResult:
+    """
+    Move a cloud folder to a new path on the same account (rclone moveto).
+
+    Koofr moves folders on its side (DirMove: one call, nothing re-uploaded,
+    2.6 s in PL-212's test; upload links follow). Both must be folders, never
+    the whole account; `dest` must not exist yet (the caller checks).
+    """
+    if not (_is_remote_subfolder(src) and _is_remote_subfolder(dest)):
+        return RcloneResult(success=False, error=f"Invalid move: {src} -> {dest}")
+    if cloud_layout.remote_name(src) != cloud_layout.remote_name(dest):
+        return RcloneResult(success=False, error="A folder can only be moved within one cloud account")
+    result = await _run_rclone(["rclone", "moveto", src, dest], "moveto")
+    _notify_cloud_change(src)
+    _notify_cloud_change(dest)
+    return result
+
+
 async def rclone_list_dirs(remote: str) -> list[str] | None:
     """
     List the folders directly under a remote (e.g. "koofr:").

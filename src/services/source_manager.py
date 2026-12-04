@@ -19,6 +19,28 @@ from src.utils import cloud_layout
 
 logger = logging.getLogger(__name__)
 
+# This frame's folder under WanderWall/ for new albums on a remote, or None if not known
+# for the current Koofr login; set by frame_registry.start() (it imports this module)
+FrameFolderLookup = Callable[[str], Optional[str]]
+_frame_folder_lookup: Optional[FrameFolderLookup] = None
+
+
+def set_frame_folder_lookup(lookup: Optional[FrameFolderLookup]) -> None:
+    """Where new albums go (PL-215): frame_registry registers its lookup at API start."""
+    global _frame_folder_lookup
+    _frame_folder_lookup = lookup
+
+
+def _frame_folder(remote_name: str) -> Optional[str]:
+    """This frame's folder for new albums on the remote, or None (then the top of the account, as in 5.0.x)."""
+    if _frame_folder_lookup is None:
+        return None
+    try:
+        return _frame_folder_lookup(remote_name)
+    except Exception as e:  # never fail Add Album over it; the old layout still works
+        logger.error(f"Couldn't look up this frame's cloud folder: {e}")
+        return None
+
 # Default sources config location
 SOURCES_PATH = Path.home() / ".wanderwall" / "sources.yaml"
 
@@ -49,13 +71,20 @@ class PhotoSource(BaseModel):
 free_cloud_folder = cloud_layout.new_album_folder
 
 
-def list_cloud_folders(remote_name: str) -> Optional[set[str]]:
-    """Folder names at the top of a remote (e.g. "koofr"), or None if the cloud couldn't be listed."""
+def list_cloud_folders(remote_name: str, path: str = "") -> Optional[set[str]]:
+    """
+    Folder names at the top of a remote (e.g. "koofr"), or in `path` inside it.
+
+    Returns:
+        The names (empty if `path` doesn't exist yet), or None if the cloud couldn't be listed
+    """
     try:
         result = subprocess.run(
-            ["rclone", "lsjson", cloud_layout.account_root(remote_name), "--dirs-only"],
+            ["rclone", "lsjson", f"{remote_name}:{path}", "--dirs-only"],
             capture_output=True, text=True, timeout=30,
         )
+        if result.returncode == 3 and path:  # rclone: directory not found
+            return set()
         if result.returncode != 0:
             logger.error(f"Failed to list cloud folders: {result.stderr.strip()}")
             return None
@@ -250,20 +279,26 @@ class SourceManager:
         return source
 
     def _auto_configure_remote(self, source_id: str) -> Optional[str]:
-        """
-        Auto-configure an rclone remote for a new source.
+        """Set up a new cloud folder for a new source; see new_album_remote."""
+        return self.new_album_remote(source_id)
 
-        Finds the first Koofr rclone remote and creates a new cloud folder
-        named KFR_<source_id>, or KFR_<source_id>_2… if that exists: an
-        existing folder may be another frame's album on a shared account, or
-        this frame's deleted one (kept for Recover Albums). If the cloud can't
-        be listed, no folder is set up rather than risk sharing one (PL-165).
+    def new_album_remote(self, base: str) -> Optional[str]:
+        """
+        Create a new album's cloud folder and return its rclone remote.
+
+        In this frame's folder, WanderWall/<frame>/KFR_<base> (PL-215), when the
+        frame's folder is known for the current Koofr login; otherwise at the
+        top of the account, as in 5.0.x. `_2`, `_3`… if the name is taken: in the
+        frame's folder, by a folder there or by one of this frame's albums still
+        at the top (it moves in later); at the top, by any folder (another
+        frame's album, or this frame's deleted one). If the cloud can't be
+        listed, no folder is set up rather than risk sharing one (PL-165).
 
         Args:
-            source_id: The source identifier
+            base: The album id the folder is named after
 
         Returns:
-            rclone remote string (e.g. "kfr_tkframe:KFR_source_id") or None
+            rclone remote string (e.g. "koofr:WanderWall/kframe/KFR_trip") or None
         """
         try:
             remote_name = find_koofr_remote()
@@ -271,12 +306,24 @@ class SourceManager:
                 logger.warning("No Koofr rclone remote found")
                 return None
 
-            existing = list_cloud_folders(remote_name)
+            frame = _frame_folder(remote_name)
+            if frame:
+                existing = list_cloud_folders(remote_name, cloud_layout.frame_path(frame))
+                if existing is not None:
+                    for source in self._load_sources():
+                        cp = cloud_layout.parse_remote(source.rclone_remote)
+                        if cp is not None and cp.remote == remote_name and cp.top_level:
+                            existing.add(cp.path)
+            else:
+                existing = list_cloud_folders(remote_name)
             if existing is None:
-                logger.error(f"No cloud folder set up for '{source_id}': couldn't list the cloud")
+                logger.error(f"No cloud folder set up for '{base}': couldn't list the cloud")
                 return None
-            cloud_folder = free_cloud_folder(source_id, existing)
-            rclone_remote = cloud_layout.album_remote(remote_name, cloud_folder)
+            cloud_folder = free_cloud_folder(base, existing)
+            if frame:
+                rclone_remote = cloud_layout.frame_album_remote(remote_name, frame, cloud_folder)
+            else:
+                rclone_remote = cloud_layout.album_remote(remote_name, cloud_folder)
 
             mkdir_result = subprocess.run(
                 ["rclone", "mkdir", rclone_remote],
@@ -290,7 +337,7 @@ class SourceManager:
             return rclone_remote
 
         except Exception as e:
-            logger.error(f"Failed to auto-configure remote: {e}")
+            logger.error(f"Failed to set up a cloud folder for '{base}': {e}")
             return None
 
     def delete_source(self, source_id: str) -> bool:

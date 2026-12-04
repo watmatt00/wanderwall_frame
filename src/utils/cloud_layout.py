@@ -6,8 +6,9 @@ move to one `WanderWall/<frame>/` folder per frame (epic PL-212) changes one
 place. An rclone remote spec is "<remote name>:<path inside the account>",
 e.g. "kfr_tkframe:KFR_beach".
 
-Albums still sit at the top of the account as KFR_<id> (new albums move into
-`WanderWall/<frame>/` with PL-215). Each frame's record is
+New albums go to `WanderWall/<frame folder>/KFR_<id>` (PL-215); albums made
+before 5.1 sit at the top of the account as KFR_<id> until they're moved
+(Recover moves one in; PL-218 moves the rest). Each frame's record is
 `WanderWall/<frame folder>/.frame.yaml` (PL-216); frames on 5.0.x wrote
 `.picframe/frames/<serial>.yaml`, which is still read.
 
@@ -94,6 +95,21 @@ def account_root(remote: str) -> str:
 def album_remote(remote: str, folder: str) -> str:
     """Where an album folder lives: today at the top of the account ("koofr", "KFR_trip" → "koofr:KFR_trip")."""
     return f"{remote}:{folder}"
+
+
+def frame_path(frame_folder: str) -> str:
+    """A frame folder's path inside the account ("kframe" → "WanderWall/kframe")."""
+    return f"{ROOT}/{frame_folder}"
+
+
+def frame_album_remote(remote: str, frame_folder: str, folder: str) -> str:
+    """Where an album lives in the frame's folder ("koofr", "kframe", "KFR_trip" → "koofr:WanderWall/kframe/KFR_trip")."""
+    return f"{remote}:{ROOT}/{frame_folder}/{folder}"
+
+
+def frame_album_path(frame_folder: str, folder: str) -> str:
+    """The registry path of an album in the frame's folder ("kframe", "KFR_trip" → "WanderWall/kframe/KFR_trip")."""
+    return f"{ROOT}/{frame_folder}/{folder}"
 
 
 def registry_dir(remote: str) -> str:
@@ -246,5 +262,16 @@ def free_frame_folder(frame_name: str, taken: set[str]) -> str:
     while folder.lower() in lowered:
         n += 1
         folder = f"{base}_{n}"
+    taken.add(folder)
+    return folder
+
+
+def free_name(name: str, taken: set[str]) -> str:
+    """`name`, or name_2, name_3… if a folder in `taken` has it (case-insensitive); the choice is added to `taken`."""
+    lowered = {t.lower() for t in taken}
+    folder, n = name, 1
+    while folder.lower() in lowered:
+        n += 1
+        folder = f"{name}_{n}"
     taken.add(folder)
     return folder

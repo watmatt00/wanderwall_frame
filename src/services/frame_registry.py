@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Coroutine, Optional
@@ -312,6 +313,26 @@ def note_change(current: list[PhotoSource]) -> None:
         _schedule(push())
 
 
+def note_moved(old: str, new: str) -> None:
+    """
+    A cloud folder of this frame's moved (Recover, PL-215; PL-218's move later): its list entry follows.
+
+    Called before the album on the new folder is added, so the list keeps one
+    entry (and its history) instead of a stale one for the old path.
+    """
+    if not (cloud_layout.valid_album_path(old) and cloud_layout.valid_album_path(new)):
+        return
+    with _lock():
+        doc = _load_or_init()
+        if any(a["folder"] == new for a in doc["albums"]):
+            doc["albums"] = [a for a in doc["albums"] if a["folder"] != old]
+        else:
+            for a in doc["albums"]:
+                if a["folder"] == old:
+                    a["folder"] = new
+        _write_local(doc)
+
+
 def maybe_heartbeat() -> None:
     """After a sync: refresh last_seen in the cloud if it's been HEARTBEAT since the last push."""
     if _loop is None:
@@ -351,6 +372,7 @@ def start() -> None:
     global _loop
     _loop = asyncio.get_running_loop()
     sources.source_manager.add_listener(note_change)
+    sources.set_frame_folder_lookup(frame_folder_for_new_albums)
     serial = board_serial()
     with _lock():
         doc = _load_or_init()
@@ -381,6 +403,12 @@ async def _koofr_remote() -> Optional[str]:
         return None
 
 
+def _user_from_dump(stdout: bytes, remote: str) -> Optional[str]:
+    """The login of `remote` in `rclone config dump` output (lowercase), or None."""
+    user = json.loads(stdout.decode() or "{}").get(remote, {}).get("user", "")
+    return str(user).strip().lower() or None
+
+
 async def _koofr_user(remote: str) -> Optional[str]:
     """The Koofr login (email, lowercase) the rclone remote uses, or None if it can't be read."""
     try:
@@ -395,11 +423,34 @@ async def _koofr_user(remote: str) -> Optional[str]:
             proc.kill()
             logger.error("rclone config dump timed out")
             return None
-        user = json.loads(stdout.decode() or "{}").get(remote, {}).get("user", "")
+        return _user_from_dump(stdout, remote)
     except (OSError, ValueError, AttributeError) as e:
         logger.error(f"Couldn't read the Koofr login from the rclone config: {e}")
         return None
-    return str(user).strip().lower() or None
+
+
+def _koofr_user_sync(remote: str) -> Optional[str]:
+    """_koofr_user for code outside the event loop (Add Album runs in a thread)."""
+    try:
+        result = subprocess.run(["rclone", "config", "dump"], capture_output=True, timeout=10)
+        return _user_from_dump(result.stdout, remote) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as e:
+        logger.error(f"Couldn't read the Koofr login from the rclone config: {e}")
+        return None
+
+
+def frame_folder_for_new_albums(remote: str) -> Optional[str]:
+    """
+    This frame's folder under WanderWall/ for a new album on `remote` (PL-215), or None.
+
+    Known once the frame has pushed its record to the account the remote logs
+    into: after a Koofr login change it's None until the next push, so a new
+    album never lands in a folder named on the old account.
+    """
+    doc = local_doc()
+    if not doc["frame_folder"] or doc["pending_swap"] or not doc["koofr_user"]:
+        return None
+    return doc["frame_folder"] if _koofr_user_sync(remote) == doc["koofr_user"] else None
 
 
 async def _from_other_account(remote: str, doc: dict[str, Any]) -> Optional[bool]:
@@ -625,7 +676,7 @@ async def cloud_view() -> dict[str, Any]:
 
     Returns:
         remote, mine [{folder, name, deleted_at}], unclaimed [{folder}], dedicated,
-        frames [{serial, short, frame_name, last_seen, recent, albums, deleted}]
+        frame_folder (this frame's folder under WanderWall/ on this account, or None), frames [{serial, short, frame_name, last_seen, recent, albums, deleted}]
 
     Raises:
         RegistryError: no Koofr remote, or the cloud couldn't be listed
@@ -638,7 +689,8 @@ async def cloud_view() -> dict[str, Any]:
         raise RegistryError(502, "Couldn't list the cloud storage folders.")
     doc = local_doc()
     own = frames.pop(doc["serial"], None)
-    own_folder = (own or {}).get("frame_folder") or doc["frame_folder"]
+    # From this account's record only: a folder remembered from another account isn't this frame's here
+    own_folder = (own or {}).get("frame_folder")
 
     used = {_folder_of(s.rclone_remote) for s in sources.source_manager.list_sources()}
     mine = {a["folder"]: a for a in doc["albums"]}
@@ -659,6 +711,7 @@ async def cloud_view() -> dict[str, Any]:
         "mine": [],
         "unclaimed": [],
         "dedicated": doc["account"] == "dedicated" and not frames,
+        "frame_folder": own_folder,
         "frames": [],
     }
     for folder in sorted(set(found) - used):

@@ -46,6 +46,15 @@ def frame(tmp_path, monkeypatch):
         return src
 
     monkeypatch.setattr(manager, "create_source", create_source)
+    made: set[str] = set()
+
+    def new_album_remote(base):
+        """Like the real one with no frame folder yet: KFR_<base> at the top, _2… if taken."""
+        folder = sm.free_cloud_folder(base, set(CLOUD_DIRS) | made)
+        made.add(folder)
+        return f"kfr:{folder}"
+
+    monkeypatch.setattr(manager, "new_album_remote", new_album_remote)
     monkeypatch.setattr(sm, "source_manager", manager)
     monkeypatch.setattr(backup_service, "BACKUPS_DIR", backups)
     # Frame registry in tmp, following this manager's changes. Deleted on this
@@ -87,7 +96,7 @@ def frame(tmp_path, monkeypatch):
         return RcloneResult(success=calls.copy_ok, error=None if calls.copy_ok else "network down")
 
     async def fake_dirs(remote):
-        return ["KFR_trip", "KFR_old_party", "KFR_kids", "KFR_kframe", "KFR_legacy", "Documents"]
+        return list(CLOUD_DIRS) if remote == "kfr:" else []
 
     async def fake_count(remote):
         return {"kfr:KFR_old_party": 12, "kfr:KFR_kids": 3}.get(remote, 0)
@@ -102,6 +111,9 @@ def frame(tmp_path, monkeypatch):
     monkeypatch.setattr(sync_service, "_is_syncing", False)
     monkeypatch.setattr(sync_service, "_current_source", None)
     return SimpleNamespace(pictures=pictures, backups=backups, manager=manager, calls=calls)
+
+
+CLOUD_DIRS = ["KFR_trip", "KFR_old_party", "KFR_kids", "KFR_kframe", "KFR_legacy", "Documents"]
 
 
 def _zip(files: dict[str, bytes]) -> bytes:
@@ -476,3 +488,102 @@ def test_frame_backup_merges_into_album_with_any_folder_name(frame):
     assert data["ok"], data
     assert [(a["album"], a["action"]) for a in data["albums"]] == [("lawson", "merged")]
     assert (frame.pictures / "lawson" / "l.jpg").read_bytes() == b"l"
+
+
+# --- Recover moves the folder into this frame's folder (PL-215) ------------------------------
+
+@pytest.fixture
+def framed(frame, monkeypatch):
+    """This frame's folder on the account is WanderWall/tkframe (holding `inside`); moves are recorded."""
+    state = SimpleNamespace(inside=[], moves=[], move_ok=True)
+
+    async def frames(remote):
+        """kframe on the old layout, and this frame's own record in WanderWall/tkframe."""
+        found = {"10000000aaaa0001": frame_registry._parse_doc(
+            "serial: 10000000aaaa0001\nframe_name: kframe\nlast_seen: 2020-01-01T00:00:00+00:00\n"
+            "albums: [{folder: KFR_kframe, name: Home, status: active}]")}
+        found["10000000aaaa0001"]["frame_folder"] = None
+        own = frame_registry._parse_doc("serial: 1000000002343a2b\nframe_name: tkframe\nalbums: []")
+        own["frame_folder"] = "tkframe"
+        found["1000000002343a2b"] = own
+        return found
+
+    async def dirs(remote):
+        return list(state.inside) if remote == "kfr:WanderWall/tkframe" else list(CLOUD_DIRS)
+
+    async def move(src, dest):
+        state.moves.append((src, dest))
+        return RcloneResult(success=state.move_ok, error=None if state.move_ok else "network down")
+
+    monkeypatch.setattr(frame_registry, "cloud_frames", frames)
+    monkeypatch.setattr(frame_registry, "rclone_list_dirs", dirs)
+    monkeypatch.setattr(recovery_service, "rclone_move_dir", move)
+    frame.state = state
+    return frame
+
+
+def test_recover_moves_old_folder_into_the_frames_folder(framed):
+    data = TestClient(app, client=LAN).post("/api/albums/recover-cloud", json={"folder": "KFR_old_party", "name": "Party"}).json()
+    assert data["ok"], data
+    assert framed.state.moves == [("kfr:KFR_old_party", "kfr:WanderWall/tkframe/KFR_old_party")]
+    assert data["cloud_folder"] == "kfr:WanderWall/tkframe/KFR_old_party"
+    assert framed.manager.get_source("party").rclone_remote == "kfr:WanderWall/tkframe/KFR_old_party"
+    assert framed.calls.syncs == [("party", "kfr:WanderWall/tkframe/KFR_old_party")]
+    folders = {a["folder"]: a["status"] for a in frame_registry.local_doc()["albums"]}
+    assert folders.get("WanderWall/tkframe/KFR_old_party") == "active" and "KFR_old_party" not in folders
+
+
+def test_recover_move_picks_a_free_name(framed):
+    framed.state.inside = ["kfr_old_party"]
+    data = TestClient(app, client=LAN).post("/api/albums/recover-cloud", json={"folder": "KFR_old_party", "name": "Party"}).json()
+    assert data["ok"], data
+    assert framed.state.moves == [("kfr:KFR_old_party", "kfr:WanderWall/tkframe/KFR_old_party_2")]
+
+
+def test_recover_move_failure_adds_nothing(framed):
+    framed.state.move_ok = False
+    data = TestClient(app, client=LAN).post("/api/albums/recover-cloud", json={"folder": "KFR_old_party", "name": "Party"}).json()
+    assert data["ok"] is False and "Couldn't move" in data["error"]
+    assert framed.manager.get_source("party") is None and framed.calls.syncs == []
+
+
+def test_recover_moves_back_when_the_album_cant_be_added(framed, monkeypatch):
+    def broken(name, rclone_remote=None):
+        raise OSError("disk full")
+    monkeypatch.setattr(framed.manager, "create_source", broken)
+    with pytest.raises(OSError):
+        asyncio.run(recovery_service.recover_from_cloud("KFR_old_party", "Party"))
+    assert framed.state.moves == [("kfr:KFR_old_party", "kfr:WanderWall/tkframe/KFR_old_party"),
+                                  ("kfr:WanderWall/tkframe/KFR_old_party", "kfr:KFR_old_party")]
+    assert any(a["folder"] == "KFR_old_party" for a in frame_registry.local_doc()["albums"])
+
+
+def test_recover_inside_the_frames_folder_doesnt_move(framed):
+    framed.state.inside = ["KFR_spare"]
+    data = TestClient(app, client=LAN).post(
+        "/api/albums/recover-cloud", json={"folder": "WanderWall/tkframe/KFR_spare", "name": "Spare"}).json()
+    assert data["ok"], data
+    assert framed.state.moves == [] and data["cloud_folder"] == "kfr:WanderWall/tkframe/KFR_spare"
+
+
+def test_restore_matches_album_that_moved_in(framed):
+    """A backup from before the move names KFR_trip; the album is now WanderWall/tkframe/KFR_trip: merged."""
+    framed.manager._save_sources([PhotoSource(id="journey", name="Journey", local_path=str(framed.pictures / "trip"),
+                                              rclone_remote="kfr:WanderWall/tkframe/KFR_trip")])
+    with frame_registry._lock():
+        doc = frame_registry._load_or_init()
+        doc["frame_folder"] = "tkframe"
+        frame_registry._write_local(doc)
+    albums = [{"id": "trip", "name": "Trip", "folder": "trip", "cloud_folder": "KFR_trip"}]
+    data = _upload(_frame_tar(albums, {"trip/t.jpg": b"t"}), target_id="ignored").json()
+    assert data["ok"], data
+    assert [(a["album"], a["action"]) for a in data["albums"]] == [("journey", "merged")]
+
+
+def test_restore_recovers_deleted_album_into_the_frames_folder(framed):
+    albums = [{"id": "old_party", "name": "Old Party", "folder": "old_party", "cloud_folder": "KFR_old_party"}]
+    data = _upload(_frame_tar(albums, {"old_party/p.jpg": b"p"}), target_id="ignored").json()
+    assert data["ok"], data
+    assert [(a["album"], a["action"]) for a in data["albums"]] == [("old_party", "recovered")]
+    assert framed.state.moves == [("kfr:KFR_old_party", "kfr:WanderWall/tkframe/KFR_old_party")]
+    assert framed.manager.get_source("old_party").rclone_remote == "kfr:WanderWall/tkframe/KFR_old_party"
