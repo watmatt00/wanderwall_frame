@@ -3582,7 +3582,7 @@ function updateDemoBanner(demo) {
             d => `Baseline saved: ${plural(d.baseline.albums.length, 'album')}, ${plural(d.baseline.photos, 'photo')}.`);
     });
     resetBtn.addEventListener('click', () => {
-        if (!confirm('Reset the demo frame to the baseline?\n\nDeletes other albums and every other cloud folder on this Koofr account, '
+        if (!confirm('Reset the demo frame to the baseline?\n\nDeletes other albums and every other cloud folder in this frame\'s WanderWall folder, '
             + 'removes demo and Share phones, invites and upload links. Your Manager pairing stays.')) return;
         run('/api/settings/demo/reset', 'Resetting the demo frame… this can take a few minutes.', resetSummary);
     });

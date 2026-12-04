@@ -83,7 +83,11 @@ def frame(tmp_path, monkeypatch):
         return rclone.RcloneResult(success=True)
 
     async def list_dirs(remote):
-        return list(state.cloud)
+        """Folders directly under `remote` (state.cloud keys are paths in the account)."""
+        prefix = remote.split(":", 1)[1].strip("/")
+        prefix = prefix + "/" if prefix else ""
+        names = {k[len(prefix):].split("/", 1)[0] for k in state.cloud if k.startswith(prefix)}
+        return sorted(names)
 
     async def koofr_remote():
         return "kfr"
@@ -120,6 +124,10 @@ def frame(tmp_path, monkeypatch):
     monkeypatch.setattr(frame_registry, "_koofr_remote", koofr_remote)
     monkeypatch.setattr(frame_registry, "local_doc",
                         lambda: {**frame_registry._new_doc("1000000002343a2b"), **state.registry})
+    monkeypatch.setattr(frame_registry, "_koofr_user_sync", lambda remote: USER)
+    renames = []
+    monkeypatch.setattr(dr.frame_folder_service, "schedule_rename", lambda: renames.append(True))
+    state.renames = renames
     monkeypatch.setattr(sync_service, "sync_source", sync_source)
     monkeypatch.setattr(display_service, "switch_folder", switch_folder)
     monkeypatch.setattr(systemd_service, "restart", restart)
@@ -187,7 +195,9 @@ def test_reset_puts_the_frame_back(frame):
 
     assert {s.rclone_remote: s.name for s in frame.manager.list_sources()} == {
         "kfr:KFR_demo": "Demo", "kfr:KFR_family": "Family"}
-    assert frame.cloud == {"KFR_demo": {"a.jpg": b"A", "b.heic": b"B"}, "KFR_family": {"c.jpg": b"C"}}
+    assert {k: v for k, v in frame.cloud.items() if k in ("KFR_demo", "KFR_family")} == {
+        "KFR_demo": {"a.jpg": b"A", "b.heic": b"B"}, "KFR_family": {"c.jpg": b"C"}}
+    assert set(frame.cloud) == {"KFR_demo", "KFR_family", "KFR_reviewer", "KFR_left_over"}
     family = next(s for s in frame.manager.list_sources() if s.rclone_remote == "kfr:KFR_family")
     assert sorted(p.name for p in Path(family.local_path).iterdir()) == ["c.jpg"]
     assert sorted(p.name for p in (frame.pictures / "demo").iterdir()) == ["a.jpg", "b.heic"]
@@ -201,7 +211,9 @@ def test_reset_puts_the_frame_back(frame):
     assert settings.demo.enabled and settings.demo.admin_code == codes["admin_code"]
     assert result["demo"]["days_left"] == 14
     assert (result["phones_removed"], result["invites_removed"], result["upload_links_removed"]) == (2, 1, 2)
-    assert (result["albums_deleted"], result["cloud_folders_deleted"]) == (1, 2)  # KFR_reviewer, KFR_left_over
+    # No frame folder known (5.0.x layout): nothing in the cloud is deleted (PL-213)
+    assert (result["albums_deleted"], result["cloud_folders_deleted"]) == (1, 0)
+    assert frame.renames == [True]  # frame name restored: its cloud folder follows
     assert [(a["name"], a["photos"], a["synced"]) for a in result["albums"]] == [("Demo", 2, True), ("Family", 1, True)]
     assert result["settings_restored"] == ["frame name", "rotation", "sync interval"]
 
@@ -320,3 +332,106 @@ def test_dashboard_card_shows_the_baseline(frame):
     page = client.get("/").text
     assert "2 albums" in page and "(Demo: 2, Family: 1)" in page
     assert 'id="btn-demo-reset" style="margin-left:0.5rem;" >' in page
+
+
+# --- The frame's own folder (PL-213) ----------------------------------------------------
+
+def _into_frame_folder(state, sid, folder_name=None):
+    """Move album `sid` into WanderWall/tkframe/ as the PL-218 move does (cloud and remote)."""
+    name = folder_name or f"KFR_{sid}"
+    state.cloud[f"WanderWall/tkframe/{name}"] = state.cloud.pop(f"KFR_{sid}")
+    source = state.manager.get_source(sid)
+    source.rclone_remote = f"kfr:WanderWall/tkframe/{name}"
+    state.manager.update_source(source)
+
+
+@pytest.fixture
+def framed(frame):
+    """The frame's record is on the account: its folder is WanderWall/tkframe."""
+    frame.registry["frame_folder"] = "tkframe"
+    return frame
+
+
+def test_purge_stays_inside_the_frame_folder(framed):
+    _into_frame_folder(framed, "demo")
+    _into_frame_folder(framed, "family")
+    saved = _run(dr.save_baseline())
+    assert [a["folder"] for a in saved["albums"]] == ["WanderWall/tkframe/KFR_demo", "WanderWall/tkframe/KFR_family"]
+    _album(framed, "reviewer", "Reviewer", {"r.jpg": b"R"})
+    _into_frame_folder(framed, "reviewer")
+    framed.cloud["WanderWall/tkframe/KFR_left_over"] = {"x.jpg": b"X"}
+    framed.cloud["KFR_top_level"] = {"t.jpg": b"T"}            # top of the account: never touched
+    framed.cloud["WanderWall/kframe/KFR_home"] = {"h.jpg": b"H"}  # another frame's: never touched
+    framed.cloud["LVRK"] = {"l.jpg": b"L"}
+
+    result = _run(dr.reset_to_baseline())
+
+    assert (result["albums_deleted"], result["cloud_folders_deleted"]) == (1, 2)
+    assert set(framed.cloud) == {"WanderWall/tkframe/KFR_demo", "WanderWall/tkframe/KFR_family",
+                                 "KFR_top_level", "WanderWall/kframe/KFR_home", "LVRK"}
+    assert {s.rclone_remote for s in framed.manager.list_sources()} == {
+        "kfr:WanderWall/tkframe/KFR_demo", "kfr:WanderWall/tkframe/KFR_family"}
+
+
+def test_old_baseline_follows_the_layout_move(framed):
+    """tkframe's case: baseline saved with KFR_* at the top, albums moved into WanderWall/tkframe/ since."""
+    _run(dr.save_baseline())
+    assert [a["folder"] for a in dr.baseline_info()["albums"]] == ["KFR_demo", "KFR_family"]
+    _into_frame_folder(framed, "demo")
+    _into_frame_folder(framed, "family")
+    ids = {s.id for s in framed.manager.list_sources()}
+    framed.cloud["WanderWall/tkframe/KFR_demo"]["new.jpg"] = b"N"
+
+    result = _run(dr.reset_to_baseline())
+
+    assert {s.id: s.rclone_remote for s in framed.manager.list_sources()} == {
+        "demo": "kfr:WanderWall/tkframe/KFR_demo", "family": "kfr:WanderWall/tkframe/KFR_family"}
+    assert {s.id for s in framed.manager.list_sources()} == ids  # same albums, nothing recreated
+    assert set(framed.cloud) == {"WanderWall/tkframe/KFR_demo", "WanderWall/tkframe/KFR_family"}
+    assert framed.cloud["WanderWall/tkframe/KFR_demo"] == {"a.jpg": b"A", "b.heic": b"B"}
+    assert result["albums_deleted"] == 0 and settings_mod.get_settings().display.current_source == "demo"
+
+
+def test_old_baseline_matches_the_kfr_name(framed):
+    """A top-level `LVRK` became WanderWall/tkframe/KFR_LVRK in the move; the reset finds it."""
+    _album(framed, "lvrk", "Lvrk", {"l.jpg": b"L"})
+    framed.cloud["LVRK"] = framed.cloud.pop("KFR_lvrk")
+    source = framed.manager.get_source("lvrk")
+    source.rclone_remote = "kfr:LVRK"
+    framed.manager.update_source(source)
+    _run(dr.save_baseline())
+    assert "LVRK" in [a["folder"] for a in dr.baseline_info()["albums"]]
+    framed.cloud["WanderWall/tkframe/KFR_LVRK"] = framed.cloud.pop("LVRK")
+    source.rclone_remote = "kfr:WanderWall/tkframe/KFR_LVRK"
+    framed.manager.update_source(source)
+    _run(dr.reset_to_baseline())
+    assert framed.manager.get_source("lvrk").rclone_remote == "kfr:WanderWall/tkframe/KFR_LVRK"
+    assert "LVRK" not in framed.cloud
+
+
+def test_old_baseline_album_gone_is_restored_in_the_frame_folder(framed):
+    _run(dr.save_baseline())
+    album_service.delete_album("family")
+    del framed.cloud["KFR_family"]
+    _run(dr.reset_to_baseline())
+    family = next(s for s in framed.manager.list_sources() if s.name == "Family")
+    assert family.rclone_remote == "kfr:WanderWall/tkframe/KFR_family"
+    assert framed.cloud["WanderWall/tkframe/KFR_family"] == {"c.jpg": b"C"}
+    assert "KFR_family" not in framed.cloud
+
+
+def test_baseline_survives_a_frame_rename(framed):
+    _into_frame_folder(framed, "demo")
+    _into_frame_folder(framed, "family")
+    _run(dr.save_baseline())
+    for key in [k for k in framed.cloud if k.startswith("WanderWall/tkframe/")]:
+        framed.cloud["WanderWall/kitchen/" + key.split("/", 2)[2]] = framed.cloud.pop(key)
+    for source in framed.manager.list_sources():
+        source.rclone_remote = source.rclone_remote.replace("/tkframe/", "/kitchen/")
+        framed.manager.update_source(source)
+    framed.registry["frame_folder"] = "kitchen"
+    result = _run(dr.reset_to_baseline())
+    assert result["albums_deleted"] == 0
+    assert {s.rclone_remote for s in framed.manager.list_sources()} == {
+        "kfr:WanderWall/kitchen/KFR_demo", "kfr:WanderWall/kitchen/KFR_family"}
+    assert not any(k.startswith("WanderWall/tkframe/") for k in framed.cloud)

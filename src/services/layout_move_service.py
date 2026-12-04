@@ -142,8 +142,7 @@ def _plan(found: dict[str, list[str]], taken: set[str], frame_folder: str) -> li
     """Each folder's target: WanderWall/<frame>/KFR_<name>, `_2`… if a folder there has it."""
     plan = []
     for folder in sorted(found, key=str.lower):
-        base = folder[len(cloud_layout.ALBUM_PREFIX):] if folder.upper().startswith(cloud_layout.ALBUM_PREFIX) else folder
-        name = cloud_layout.new_album_folder(base, taken)
+        name = cloud_layout.new_album_folder(cloud_layout.album_base(folder), taken)
         plan.append({"ids": found[folder], "from": folder, "to": cloud_layout.frame_album_path(frame_folder, name)})
     return plan
 

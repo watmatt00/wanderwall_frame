@@ -9,12 +9,21 @@ the dashboard's Demo Mode card:
 - Reset to baseline: removes demo-paired and Share (contributor) phones, every
   invite and every Koofr upload link; makes each baseline album and its cloud
   folder match the saved photos again; deletes other albums and every other
-  KFR_* cloud folder; restores the showing album, frame name, rotation and sync
-  interval; turns demo mode on for another 14 days with the same codes.
+  folder inside the frame's own cloud folder WanderWall/<frame>/; restores the
+  showing album, frame name (its cloud folder follows, PL-217), rotation and
+  sync interval; turns demo mode on for another 14 days with the same codes.
 
 Only on frames with demo.allowed, and only on a dedicated Koofr account (the
 album registry says so) whose login matches the one the baseline was saved
-with, because the reset deletes cloud folders.
+with, because the reset deletes cloud folders. Nothing outside the frame's own
+folder is deleted (PL-213): not the top of the account, not other frames'
+folders, and nothing at all while the frame's folder isn't known.
+
+Baselines name each album's cloud folder as it was when saved. A path in a
+frame folder is read against the frame's folder now (so a frame rename doesn't
+matter); a folder at the top of the account (saved before 5.1) is the album now
+in the frame's folder under the same or its KFR_ name (the PL-218 move), or is
+restored inside the frame's folder.
 """
 
 import asyncio
@@ -30,7 +39,7 @@ import yaml
 
 from src.config.manager import config_manager
 from src.config.settings import get_settings, reload_settings
-from src.services import album_service, backup_service, demo_service, frame_registry
+from src.services import album_service, backup_service, demo_service, frame_folder_service, frame_registry
 from src.services import source_manager as sources
 from src.services.display_service import display_service
 from src.services.source_manager import PhotoSource
@@ -170,7 +179,7 @@ async def save_baseline() -> dict[str, Any]:
         current = sources.source_manager.list_sources()
         albums = []
         for source in current:
-            folder = cloud_layout.kfr_folder(source.rclone_remote)  # demo keeps the KFR_ rule (PL-213)
+            folder = cloud_layout.album_folder(source.rclone_remote)  # any name (PL-216)
             if not folder:
                 raise DemoResetError(409, f"Album '{source.name}' has no cloud folder, so it can't be restored.")
             albums.append((source, folder))
@@ -281,6 +290,8 @@ async def _restore_settings(base: dict[str, Any]) -> list[str]:
     if NAME_RE.match(name) and settings.frame.name != name:
         config_manager.set("frame.name", name)
         changed.append("frame name")
+        reload_settings()
+        frame_folder_service.schedule_rename()  # the cloud folder follows the name (PL-217)
     rotation = base.get("rotation_interval")
     if isinstance(rotation, int) and 5 <= rotation <= 3600 and settings.display.rotation_interval != rotation:
         config_manager.set("display.rotation_interval", rotation)
@@ -303,6 +314,27 @@ async def _restore_settings(base: dict[str, Any]) -> list[str]:
 
 
 # --- Reset -------------------------------------------------------------------------
+
+def _resolve(folder: str, own: Optional[str], current: dict[str, PhotoSource]) -> str:
+    """
+    Where a baseline album's cloud folder is now (see the module docstring).
+
+    Args:
+        folder: the baseline's folder path
+        own: the frame's folder under WanderWall/ on this account, or None
+        current: this frame's albums by cloud folder path
+    """
+    parts = folder.split("/")
+    if len(parts) == 3:  # WanderWall/<frame then>/<album>
+        return cloud_layout.frame_album_path(own, parts[2]) if own else folder
+    if folder in current or not own:
+        return folder
+    for name in (folder, cloud_layout.kfr_name(folder)):
+        path = cloud_layout.frame_album_path(own, name)
+        if path in current:
+            return path
+    return cloud_layout.frame_album_path(own, cloud_layout.kfr_name(folder))
+
 
 async def _show(source: PhotoSource) -> None:
     """Show an album on the frame, as POST /display/folder does (without its background sync)."""
@@ -341,30 +373,34 @@ async def reset_to_baseline() -> dict[str, Any]:
         invites = invite_storage.revoke_all()
         links = await _remove_upload_links()
 
-        # Baseline albums: back on the frame (same cloud folder), same name, cloud = saved photos
-        wanted = [a for a in base["albums"] if cloud_layout.FOLDER_RE.match(str(a.get("folder", "")))]
+        # Baseline albums: back on the frame (their cloud folder now), same name, cloud = saved photos
+        wanted = [a for a in base["albums"] if cloud_layout.valid_album_path(a.get("folder"))]
         if not wanted:
             raise DemoResetError(409, "The baseline has no albums. Save a new baseline.")
-        restored: dict[str, PhotoSource] = {}
+        own = await asyncio.to_thread(frame_registry.frame_folder_for_new_albums, remote)
+        current = {cloud_layout.album_folder(s.rclone_remote): s for s in sources.source_manager.list_sources()
+                   if cloud_layout.album_folder(s.rclone_remote)}
+        restored: dict[str, PhotoSource] = {}  # baseline folder → album
+        kept_paths: set[str] = set()  # their cloud folders now
         for album in wanted:
-            folder = album["folder"]
-            source = next((s for s in sources.source_manager.list_sources()
-                           if cloud_layout.kfr_folder(s.rclone_remote) == folder), None)
+            path = _resolve(album["folder"], own, current)
+            source = current.get(path)
             if source is None:
                 source = await asyncio.to_thread(
-                    sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, folder))
+                    sources.source_manager.create_source, album["name"], cloud_layout.album_remote(remote, path))
             elif source.name != album["name"]:
                 source.name = album["name"]
                 sources.source_manager.update_source(source)
-            result = await rclone_sync_up(BASELINE_DIR / "photos" / folder, cloud_layout.album_remote(remote, folder))
+            result = await rclone_sync_up(BASELINE_DIR / "photos" / album["folder"], cloud_layout.album_remote(remote, path))
             if not result.success:
                 raise DemoResetError(502, f"Couldn't restore the cloud folder of '{album['name']}': {result.error}")
-            restored[folder] = source
+            restored[album["folder"]] = source
+            kept_paths.add(path)
 
         showing = restored.get(base.get("showing")) or next(iter(restored.values()))
         await _show(showing)
 
-        # Everything else goes: albums on the frame, then every other KFR_* folder in the cloud
+        # Everything else goes: albums on the frame, then every other folder in the frame's own folder
         deleted = 0
         keep_ids = {s.id for s in restored.values()}
         for source in sources.source_manager.list_sources():
@@ -375,15 +411,21 @@ async def reset_to_baseline() -> dict[str, Any]:
                 except album_service.AlbumDeleteError as e:
                     raise DemoResetError(e.status_code, f"Couldn't delete album '{source.name}': {e.message}")
                 deleted += 1
-        dirs = await frame_registry.rclone_list_dirs(cloud_layout.account_root(remote))
-        if dirs is None:
-            raise DemoResetError(502, "Couldn't list the cloud folders.")
         purged = 0
-        for folder in sorted(d for d in dirs if cloud_layout.FOLDER_RE.match(d) and d not in restored):
-            result = await rclone_purge(cloud_layout.album_remote(remote, folder))
-            if not result.success:
-                raise DemoResetError(502, f"Couldn't delete cloud folder {folder}: {result.error}")
-            purged += 1
+        if own:
+            dirs = await frame_registry.rclone_list_dirs(cloud_layout.frame_dir(remote, own))
+            if dirs is None:
+                raise DemoResetError(502, "Couldn't list the frame's cloud folder.")
+            for name in sorted(dirs):
+                path = cloud_layout.frame_album_path(own, name)
+                if path in kept_paths or not cloud_layout.valid_folder_name(name):
+                    continue
+                result = await rclone_purge(cloud_layout.album_remote(remote, path))
+                if not result.success:
+                    raise DemoResetError(502, f"Couldn't delete cloud folder {path}: {result.error}")
+                purged += 1
+        else:
+            logger.warning("Demo reset: the frame's cloud folder isn't known yet, so no cloud folder was deleted")
 
         albums = []
         for folder, source in restored.items():

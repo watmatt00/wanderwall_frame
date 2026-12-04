@@ -24,14 +24,6 @@ SPECS = [
 ]
 
 
-def old_folder_of(rclone_remote):
-    """frame_registry._folder_of before PL-214."""
-    if not rclone_remote or ":" not in rclone_remote:
-        return None
-    folder = rclone_remote.split(":", 1)[1].strip("/")
-    return folder if OLD_FOLDER_RE.match(folder) else None
-
-
 def old_app_remote_path(rclone_remote):
     """api/routes/folders.py before PL-214."""
     remote_path = None
@@ -44,12 +36,6 @@ def old_app_remote_path(rclone_remote):
 def old_manifest_folder(rclone_remote):
     """backup_service manifest `cloud_folder` before PL-214."""
     return rclone_remote.split(":", 1)[1] if rclone_remote and ":" in rclone_remote else None
-
-
-@pytest.mark.parametrize("spec", SPECS)
-def test_kfr_folder_matches_old(spec):
-    """kfr_folder is the 5.0.x rule (demo reset keeps it), unchanged for every input."""
-    assert cl.kfr_folder(spec) == old_folder_of(spec)
 
 
 ACCEPT_ANY = {
@@ -80,6 +66,15 @@ def test_album_folder_accepts_any_name(spec, expected):
 ])
 def test_valid_folder_name(name, ok):
     assert cl.valid_folder_name(name) is ok
+
+
+@pytest.mark.parametrize("folder,expected", [
+    ("KFR_trip", "KFR_trip"), ("kfr_mnbframe", "KFR_mnbframe"), ("LVRK", "KFR_LVRK"),
+    ("My Photos", "KFR_My_Photos"), ("WanderWall/kframe/kfr_x", "KFR_x"), ("KFR_", "KFR_album"),
+])
+def test_kfr_name(folder, expected):
+    """The name the PL-218 move gives a folder (Matt confirmed KFR_mnbframe, KFR_LVRK on 2026-12-04)."""
+    assert cl.kfr_name(folder) == expected
 
 
 def test_album_display_name():

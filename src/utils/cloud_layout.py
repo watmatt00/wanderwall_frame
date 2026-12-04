@@ -174,18 +174,6 @@ def album_folder(spec: Optional[str]) -> Optional[str]:
     return cp.path if cp is not None and valid_album_path(cp.path) else None
 
 
-def kfr_folder(spec: Optional[str]) -> Optional[str]:
-    """
-    The 5.0.x rule: a KFR_* folder at the top of the account ("koofr:KFR_trip" → "KFR_trip"), or None.
-
-    Demo reset keeps it until PL-213 scopes it to the frame folder.
-    """
-    cp = parse_remote(spec)
-    if cp is None or not cp.top_level or not FOLDER_RE.match(cp.path):
-        return None
-    return cp.path
-
-
 def album_display_name(path: str) -> str:
     """A name for an album folder with no name on record ("WanderWall/kf/KFR_big_trip" → "big trip")."""
     last = path.rsplit("/", 1)[-1]
@@ -235,6 +223,20 @@ def new_album_folder(base: str, taken: set[str]) -> str:
         folder = f"{ALBUM_PREFIX}{base}_{n}"
     taken.add(folder)
     return folder
+
+
+def album_base(folder: str) -> str:
+    """An album folder's name without its KFR_ prefix, any case ("kfr_mnbframe" → "mnbframe", "LVRK" → "LVRK")."""
+    last = folder.rsplit("/", 1)[-1]
+    return last[len(ALBUM_PREFIX):] if last[:len(ALBUM_PREFIX)].upper() == ALBUM_PREFIX else last
+
+
+def kfr_name(folder: str) -> str:
+    """
+    The KFR_ name an album folder gets in the frame's folder (PL-218), before any _2:
+    "kfr_mnbframe" → "KFR_mnbframe", "LVRK" → "KFR_LVRK", "KFR_trip" → "KFR_trip".
+    """
+    return new_album_folder(album_base(folder), set())
 
 
 def frame_folder_name(frame_name: str) -> str:
