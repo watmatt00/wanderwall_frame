@@ -338,6 +338,38 @@ def calculate_next_check(frequency: str, day: int, check_time: str) -> datetime:
         return candidate
 
 
+async def run_scheduled_check() -> None:
+    """
+    One scheduled run: check for updates and, when auto-apply is on, apply them.
+
+    Applying goes through apply_update_and_restart(), like the dashboard and the app,
+    so the API restarts onto the new code (PL-222: a pull alone left frames running
+    the old code until the next restart). The restart also restarts this scheduler;
+    its next check is the next scheduled time, so it doesn't run again at once.
+    """
+    updates = get_settings().updates
+    logger.info("Running scheduled update check")
+    result = await check_for_updates()
+    save_check_result(result)
+
+    if result.get("error"):
+        logger.warning(f"Scheduled update check failed: {result['error']}")
+    elif result.get("up_to_date") is False:
+        logger.info(f"Update available on branch '{result.get('branch', 'unknown')}': remote commit {result.get('remote_commit')}")
+        # Auto-apply if configured
+        if updates.auto_apply and updates_locked():
+            logger.info("Auto-apply skipped: demo mode is on (PL-150)")
+        elif updates.auto_apply:
+            logger.info("Auto-apply enabled — running git pull")
+            apply_result = await apply_update_and_restart("schedule")
+            if apply_result["ok"]:
+                logger.info("Auto-apply succeeded")
+            else:
+                logger.error(f"Auto-apply failed: {apply_result['error']}")
+    else:
+        logger.info("System is up to date")
+
+
 async def start_update_scheduler() -> None:
     """
     Background task that runs scheduled update checks.
@@ -368,27 +400,7 @@ async def start_update_scheduler() -> None:
                 logger.info(f"Next update check scheduled for {next_check.isoformat()}")
                 await asyncio.sleep(wait_seconds)
 
-            # Run the check
-            logger.info("Running scheduled update check")
-            result = await check_for_updates()
-            save_check_result(result)
-
-            if result.get("error"):
-                logger.warning(f"Scheduled update check failed: {result['error']}")
-            elif result.get("up_to_date") is False:
-                logger.info(f"Update available on branch '{result.get('branch', 'unknown')}': remote commit {result.get('remote_commit')}")
-                # Auto-apply if configured
-                if updates.auto_apply and updates_locked():
-                    logger.info("Auto-apply skipped: demo mode is on (PL-150)")
-                elif updates.auto_apply:
-                    logger.info("Auto-apply enabled — running git pull")
-                    apply_result = await apply_update()
-                    if apply_result["success"]:
-                        logger.info("Auto-apply succeeded")
-                    else:
-                        logger.error(f"Auto-apply failed: {apply_result['error']}")
-            else:
-                logger.info("System is up to date")
+            await run_scheduled_check()
 
         except asyncio.CancelledError:
             logger.info("Update scheduler cancelled")
@@ -569,7 +581,7 @@ async def apply_update_and_restart(source: str) -> dict:
     Apply available updates (git pull) and restart the API service on success.
 
     Args:
-        source: Who triggered the update, for the log ("dashboard" or "app")
+        source: Who triggered the update, for the log ("dashboard", "app" or "schedule")
 
     Returns:
         Dict with ok flag, git output and error
